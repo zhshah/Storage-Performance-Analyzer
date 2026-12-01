@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="perflab-token" content="__PERFLAB_TOKEN__">
+<title>Azure Storage Performance Analyzer</title>
+<link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/report.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="compat" class="compat" hidden>This tool needs a current browser. Open this address in Microsoft Edge or Google Chrome.</div>
+<header class="app-header">
+  <a class="app-brand" href="#/transfer">
+    <img class="mark" src="img/icons/logo.svg" alt="" width="32" height="32">
+    <span class="brand-text"><b>Azure Storage Performance Analyzer</b><small>Measure it. Prove it. Move it.</small></span>
+  </a>
+  <div class="app-header-mid"><button type="button" class="pill" id="customer-pill" title="Engagement details (click to edit)"></button></div>
+  <div class="app-header-r">
+    <span class="hdr-status" id="hdr-status"></span>
+    <button type="button" class="hdr-btn" id="btn-settings" title="Settings: engagement, planning and acceptance targets, display"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span></button>
+  </div>
+</header>
+<div class="app-body">
+  <nav class="app-nav" id="nav" aria-label="Main">
+    <div class="nav-group">Quick test</div>
+    <a href="#/transfer" data-route="transfer"><span class="n ni"><img src="img/icons/transfer.svg" alt=""></span>Download test</a>
+    <div class="nav-group">Evaluation workflow</div>
+    <a href="#/overview" data-route="overview"><span class="n ni"><img src="img/icons/overview.svg" alt=""></span>Overview</a>
+    <a href="#/setup" data-route="setup"><span class="n ni"><img src="img/azure/monitor.svg" alt=""><b>1</b></span>Azure monitoring set-up</a>
+    <a href="#/targets" data-route="targets"><span class="n ni"><img src="img/azure/storage-account.svg" alt=""><b>2</b></span>Storage targets</a>
+    <a href="#/data" data-route="data"><span class="n ni"><img src="img/icons/files.svg" alt=""><b>3</b></span>Test files</a>
+    <a href="#/run" data-route="run"><span class="n ni"><img src="img/icons/run.svg" alt=""><b>4</b></span>Run a test</a>
+    <a href="#/recorder" data-route="recorder"><span class="n ni"><img src="img/icons/recorder.svg" alt=""><b>5</b></span><span id="nav-recorder">Application recorder</span></a>
+    <a href="#/results" data-route="results"><span class="n ni"><img src="img/icons/report.svg" alt=""><b>6</b></span>Results &amp; reports</a>
+    <div class="nav-group">Help</div>
+    <a href="#/about" data-route="about"><span class="n ni"><img src="img/icons/info.svg" alt=""></span>About</a>
+    <div class="nav-status" id="nav-status"></div>
+  </nav>
+  <main class="app-main" id="view" tabindex="-1"></main>
+</div>
+<footer class="app-footer">
+  <span>Azure Storage Performance Analyzer &middot; Solution developed by Zahir Hussain Shah, Sr. Cloud &amp; AI Solution Engineer, Microsoft Qatar</span>
+  <span>Read-only: changes nothing in Azure or on-premises &middot; Not a Microsoft product &middot; provided as is &middot; <a href="#/about">disclaimer</a></span>
+</footer>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="modal-back" id="modal" hidden><div class="modal" role="dialog" aria-modal="true"></div></div>
+<script src="js/compat.js"></script>
+<script src="js/util.js"></script>
+<script src="js/icons.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/commands.js"></script>
+<script src="js/report.js"></script>
+<script src="js/aipack.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

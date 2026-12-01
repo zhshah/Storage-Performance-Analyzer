@@ -1,0 +1,4 @@
+# A Windows tool: scripts, sources and web files get CRLF line endings in every clone and in "Download ZIP"
+* text=auto eol=crlf
+# Icons are kept byte for byte (the Azure ones are Microsoft's files, unchanged)
+*.svg -text

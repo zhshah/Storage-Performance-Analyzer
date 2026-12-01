@@ -1,0 +1,8 @@
+# Run data, reports and generated datasets (may contain environment details)
+data/
+
+# Local copy of the full Azure Architecture Icons download; the app uses its copies in web/img/azure
+/Icons/
+
+# Draft files
+*.new.md

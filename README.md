@@ -1,0 +1,467 @@
+<div align="center">
+
+<img src="web/img/icons/logo.svg" width="96" alt="Azure Storage Performance Analyzer logo">
+
+# Azure Storage Performance Analyzer
+
+**Measure it. Prove it. Move it.**
+
+Real performance tests between your site and Azure Blob Storage, proved with Azure's own records.<br>
+Read-only. Nothing to install. Nothing deployed.
+
+![Azure access: read-only](https://img.shields.io/badge/Azure%20access-read--only-2ea44f)
+![Deploys: nothing](https://img.shields.io/badge/deploys-nothing-2ea44f)
+![PowerShell 5.1 and 7+](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
+![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-6f42c1)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+</div>
+
+> [!IMPORTANT]
+> **Read-only by design.** This tool never uploads, changes or deletes anything, in Azure or on-premises, and it deploys
+> nothing: no Azure resources, agents, extensions or services. It only **reads** the blobs and files you choose (into
+> memory, then discards them) and Azure's monitoring data. Read-only roles are enough everywhere.
+
+> [!NOTE]
+> **Not a Microsoft product.** This is a custom tool, not owned, published or supported by Microsoft. It is provided
+> "as is", without warranty or support. See the [disclaimer](#disclaimer).
+
+## Contents
+
+- [Why this tool](#why-this-tool)
+- [What it does](#what-it-does)
+- [Tests it performs](#tests-it-performs)
+- [How it proves the numbers](#how-it-proves-the-numbers)
+- [Read-only and nothing deployed](#read-only-and-nothing-deployed)
+- [Quick start](#quick-start)
+- [Benefits](#benefits)
+- [Security and privacy](#security-and-privacy)
+- [Limitations](#limitations)
+- [Repository layout](#repository-layout)
+- [Troubleshooting and FAQ](#troubleshooting-and-faq)
+- [Author](#author)
+- [Disclaimer](#disclaimer)
+- [License and attributions](#license-and-attributions)
+
+## Why this tool
+
+Moving file shares and document stores to Azure Blob Storage raises the same questions in every project:
+
+- **How fast will it really be** from our offices, data centres and application servers: not on paper, but on our
+  own network?
+- **Where does the time go?** Is a slow download caused by Azure Storage, or by the link, proxy, firewall, VPN or
+  internet breakout in between?
+- **How long will the migration take** for our data volume, and is our link good enough?
+- **Is Azure as fast as what we have today?** Users will compare it with the file server they know.
+- **How do we prove it** to management, auditors and the network team?
+
+The usual answers leave gaps. A link speed on paper ignores latency, proxies and TLS inspection. A stopwatch on the
+client can't show whether the delay was in Azure or on the way there. And most benchmark tools write test data, which
+needs write permissions and change approval on production accounts.
+
+The **Azure Storage Performance Analyzer** closes these gaps. It reads **your real documents**, from **the place your
+users and servers actually are**, measures every request, and **matches each one with Azure's own metrics and request
+logs**, with read-only access only.
+
+Use it at every stage:
+
+| When | What it answers |
+| --- | --- |
+| **Before a migration** | The real download rate from each site, the limiting factor, acceptance targets, and the time to move your data |
+| **During a migration** | Whether a network change (ExpressRoute, VPN, proxy bypass, private endpoint) helped, with a before and after comparison |
+| **After a migration** | Whether users get the agreed performance, and how Azure compares with the file share they used before |
+
+### Example finding
+
+From a real test: 5 documents (25.6 MiB) were read 6 times, with 4 parallel downloads, from an office in Doha to a
+storage account in Qatar Central.
+
+- **11.0 MiB/s (91.9 Mbit/s)**, 30 of 30 downloads successful, no errors and no retries.
+- Azure's request logs matched **all 43 requests one to one**. **98% of the time was outside Azure Storage**: the
+  office's 100 Mbit/s link set the pace, at 92% use.
+- **Moving 20 TB at that rate would take about 20 days**, so the report suggested a faster link, ExpressRoute or
+  Azure Data Box.
+
+That is the kind of answer the tool is built for: a number, the reason behind it, the evidence, and the next step.
+
+## What it does
+
+**Measure**
+
+- **Download test:** browse a container folder by folder, tick blobs, and watch the speed per file and in total.
+- **Eight test types**, from bulk retrieval to latency, IOPS and parallelism sweeps (see [Tests it performs](#tests-it-performs)).
+- **On-premises baseline:** the same read tests against a local folder or UNC share, for a like-for-like comparison.
+- **Application recorder:** time the real application while testers press a key at each moment, and see when each
+  file appears in Azure.
+- **Live dashboard:** throughput, requests in flight, CPU and network adapter counters, sampled every 250 ms.
+
+**Prove**
+
+- **Every request recorded:** start, first byte, last byte, status, retries and Azure's request ID, with a unique
+  client request ID that Azure records too.
+- **Azure's own view:** Azure Monitor metrics and the `StorageBlobLogs` request logs for the same minutes, matched
+  request by request, show the time spent in Azure Storage and the time spent on the network.
+- **Network path:** DNS (public or private endpoint), proxy, TCP connect time, TLS version and certificate issuer
+  (TLS inspection is flagged), HTTP round trip, and the computer's clock offset to UTC.
+- **Integrity:** every download is hashed with SHA-256 and checked against the blob's `sha256` metadata when it has one.
+- **Tamper-evident results:** each run is saved once with a SHA-256 fingerprint, which the report re-checks every time
+  it is opened.
+
+**Decide**
+
+- **Executive summary:** a verdict, a scorecard (Excellent, Good, Fair or Poor), what limited the result, and the time
+  needed to move your data volume.
+- **Acceptance targets:** Pass or Fail against your targets for throughput, p95 latency and operations per second.
+- **Recommendations:** numbered next steps, including the matching AzCopy setting (`AZCOPY_CONCURRENCY_VALUE`).
+- **Comparisons:** Azure against today's storage, or before against after a change, with the first run as the baseline.
+- **Exports:** a self-contained HTML report, PDF, and an **AI analysis pack** (one zip with the full context and a
+  ready-made prompt) for GitHub Copilot or Microsoft 365 Copilot.
+
+## Tests it performs
+
+Every test only **reads**. Parallelism, iterations, ranged downloads, retries and integrity checks are configurable,
+and iterations can start on a UTC minute boundary, so they are easy to find in 1-minute Azure metrics.
+
+| Test | The question it answers | What you get |
+| --- | --- | --- |
+| **Download test** | How long does it take to read these blobs from Azure, and where does the time go? | Speed per file and in total, with Azure's own view of the same requests |
+| **TC2 · Bulk retrieval** | How fast can a batch of documents be downloaded? | Throughput, time to first byte and time per file |
+| **TC3 · Concurrent users** | Does performance hold when 2-3 users download at the same time, including a large document? | Results per user and the effect of the extra load |
+| **Single file, repeated** | How consistent is one read? | The spread of the same download (p50, p95, p99) and its variation |
+| **Throughput** | What sustained read rate does the path deliver? | MiB/s and Mbit/s against the link speed and the targets |
+| **Latency** | How long does one small read take? | p50, p95 and p99 latency, split into Azure Storage time and network time |
+| **IOPS** | How many small reads per second are possible? | Read operations per second and latency under load |
+| **Parallelism sweep** | How many parallel downloads read data fastest? | The recommended setting and the matching AzCopy `AZCOPY_CONCURRENCY_VALUE` |
+| **IOPS scaling** | How far do read operations per second scale with more workers? | Operations per second and latency at each level |
+| **Application recorder** | How long do users wait in the real application, and when does its background write reach Azure? | Time to acknowledgement, to completed download and to the blob appearing in Azure (the tool only lists the container) |
+| **Comparison** | Is Azure faster or slower than the storage used today? | A side-by-side report with like-for-like checks, the first run as the baseline |
+
+The standard tests also run against an on-premises folder or share, for the baseline.
+
+<details>
+<summary><b>How the sweeps read their results</b></summary>
+
+Each sweep runs the same read workload once per setting (2 to 12 settings, for example `1, 2, 4, 8, 16`), and the
+report recognises the shape of the curve:
+
+- **Levels off:** the smallest setting that reaches 90% of the best is recommended.
+- **Flat:** more parallel transfers don't help; the report names a bandwidth cap on the network path (proxy, firewall,
+  VPN, internet breakout) as the limit.
+- **Still rising:** the limit wasn't reached; the report recommends higher settings.
+- **Peak:** too much parallelism lowers the rate; the report says where it starts to fall.
+
+</details>
+
+## How it proves the numbers
+
+```mermaid
+flowchart LR
+    subgraph SITE["Your site: office, data centre or Azure VM"]
+        direction TB
+        APP["Storage Performance Analyzer<br/>PowerShell + local web app<br/>localhost only"]
+        SHARE[("Today's file share<br/>baseline")]
+    end
+    subgraph AZ["Azure"]
+        direction TB
+        BLOB[("Blob Storage<br/>your container")]
+        MON["Azure Monitor<br/>metrics"]
+        LAW["Log Analytics<br/>StorageBlobLogs"]
+    end
+    APP -- "1. read blobs: GET and HEAD only" --> BLOB
+    APP -- "read files" --> SHARE
+    BLOB -. "every request is recorded" .-> MON
+    BLOB -. "request logs, if your diagnostic setting sends them" .-> LAW
+    APP -- "2. read the same minutes" --> MON
+    APP -- "3. match every request" --> LAW
+    APP ==> REP["Report: verdict, evidence, time to migrate<br/>HTML, PDF, AI analysis pack"]
+```
+
+1. **The tool measures.** Each request carries a unique client request ID (`plab-<run>-<sequence>`). The tool records
+   every attempt, including retries, throttling and timeouts. Failed transfers never count as throughput.
+2. **Azure records.** Azure Storage writes the same client request ID into its request logs, and counts every request in
+   its per-minute metrics.
+3. **The tool matches.** After the test it reads Azure Monitor metrics (about 3 minutes later) and the request logs
+   (usually 2-15 minutes later) and matches them to its own records, request by request. Azure's end-to-end time minus
+   its server time is the time spent on the network.
+
+<details>
+<summary><b>Where the Azure-side evidence comes from</b></summary>
+
+| Source | Set-up needed | Sign-in | Delay |
+| --- | --- | --- | --- |
+| **Azure Monitor metrics** (Transactions, Ingress, Egress, Success E2E and Server latency, Availability; 1-minute grain) | None: Azure collects them for every account | Microsoft Entra ID (Azure CLI or Az.Accounts) | 1-3 minutes |
+| **Resource logs** (`StorageBlobLogs` in Log Analytics) | A diagnostic setting that sends blob logs to a workspace, created by your Azure team | Microsoft Entra ID | 2-15 minutes (documented: up to 90 minutes for a new setting) |
+| **Storage Analytics logs** (classic, `$logs` container) | Classic logging turned on by your Azure team | Access key | Minutes, up to an hour |
+
+The *Azure monitoring set-up* page checks all of this, read-only, and shows the Azure CLI and Az PowerShell commands
+for anything missing, for your Azure team to run. While the tool is open, it attaches the metrics and logs to each run
+automatically; the report's fetch buttons do the same at any time.
+
+Example KQL, matched on the client request ID of one run:
+
+```kusto
+StorageBlobLogs
+| where TimeGenerated > ago(1d)
+| where ClientRequestId startswith 'plab-<run id>'
+| project TimeGenerated, OperationName, StatusCode, DurationMs, ServerLatencyMs,
+          RequestBodySize, ResponseBodySize, CallerIpAddress, ClientRequestId
+| order by TimeGenerated asc
+```
+
+</details>
+
+## Read-only and nothing deployed
+
+The engine itself refuses anything that could change data, not only the user interface:
+
+| Where | Allowed | Refused (HTTP 403 "read-only") |
+| --- | --- | --- |
+| **Azure Storage** | `GET` and `HEAD`: Get Blob (ranged too), Get Blob Properties, List Blobs, Get Blob Service Properties | Every other method: Put Blob, Put Block, Delete Blob, Set Blob Service Properties and so on |
+| **Azure Resource Manager, Azure Monitor, Log Analytics** | `GET`, plus the read-only Resource Graph query and Log Analytics query (`POST` by design of those APIs) | Every other call: creating, changing or deleting diagnostic settings, workspaces, roles and so on |
+| **On-premises storage** | Reading files and folder listings | Any write, rename or delete |
+| **This computer** | Its own runs, reports and settings, in its data folder | Downloads stay in memory and are never saved |
+
+**Nothing is deployed.** The tool creates no Azure resources, agents, extensions, services, role assignments,
+diagnostic settings or logging changes. Commands that would change Azure, such as the diagnostic setting for request
+logs, are only **shown as text** for your Azure team.
+
+**Nothing is installed**, with one optional exception: if neither Azure CLI nor the Az.Accounts PowerShell module is
+present, the tool installs Az.Accounts for **your user only** (no administrator rights), after you accept the start-up
+notice that says so. If PowerShell needs them for that, the NuGet provider is added for your user and the PowerShell
+Gallery is registered. Use `-SkipPrerequisites` to skip this check. The PowerShell execution policy is relaxed for the
+tool's own window only, and nothing is saved.
+
+### Permissions (least privilege)
+
+| To | Role or access | Scope |
+| --- | --- | --- |
+| Read the test blobs | **Storage Blob Data Reader** with Microsoft Entra ID (recommended), or a SAS with read and list (`sp=rl`), or an access key | The test container |
+| Read Azure Monitor metrics | **Monitoring Reader** (or Reader) | The storage account |
+| Read the request logs (`StorageBlobLogs`) | **Log Analytics Reader** | The Log Analytics workspace |
+| Run the on-premises baseline | Read access to the folder or share | The folder |
+
+No Contributor, Owner or write role is needed anywhere. An access key works, but by Azure's design a key grants full
+access to the account, so prefer Microsoft Entra ID or a short-lived, read-only SAS. Keys and SAS tokens stay in memory
+and are never written to disk.
+
+## Quick start
+
+### Requirements
+
+- Windows 10 or 11, or Windows Server 2016 or later, with **Windows PowerShell 5.1** (built in) or **PowerShell 7+**.
+- Microsoft Edge or Google Chrome.
+- HTTPS access to the storage account (`https://<account>.blob.core.windows.net`).
+- Optional, for Azure-side evidence: **Azure CLI** (`az login`) or the **Az.Accounts** module (`Connect-AzAccount`).
+  Tests with an access key or SAS work without them.
+
+### Get it
+
+Download the code (**Code > Download ZIP**) and extract it, or clone it:
+
+```powershell
+git clone https://github.com/zhshah/Storage-Performance-Analyzer.git
+```
+
+Windows marks files from a downloaded ZIP as coming from the internet. To clear that mark, run this once in the
+extracted folder (it only removes the mark):
+
+```powershell
+Get-ChildItem -Recurse | Unblock-File
+```
+
+### Run
+
+Double-click **`Start-StoragePerformanceAnalyzer.cmd`**, or run:
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.ps1
+```
+
+1. The console shows the banner, the read-only notice and the disclaimer, then asks **Would you like to continue?**
+   **No** stops without running or changing anything.
+2. After **Yes**, it checks what it needs, compiles its measurement engine from source, and opens
+   `http://localhost:8765/`. Only this computer can reach that page.
+3. Follow the six steps in the app:
+
+| Step | Page | What you do |
+| --- | --- | --- |
+| 1 | **Azure monitoring set-up** | Optional: check, read-only, that Azure metrics and request logs can be read |
+| 2 | **Storage targets** | Connect the Azure container (Microsoft Entra ID, SAS or key) and, for the baseline, a folder or share; the tool tests DNS, TLS, the clock and read access |
+| 3 | **Test files** | Pick blobs already in the container, and the same files on the share |
+| 4 | **Run a test** | Choose a test, watch it live |
+| 5 | **Application recorder** | Optional: time the real application |
+| 6 | **Results and reports** | Read the verdict, attach Azure evidence, export HTML, PDF or the AI analysis pack, compare runs |
+
+For a quick check, the **Download test** page connects, picks blobs and measures in one place. Stop the tool with
+**Ctrl+C** in the console or **Settings > Stop server**.
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `-Port` | `8765` | Local port (the next free port is used if it's taken) |
+| `-DataPath` | `.\data` | Runs, reports and settings: the only place the tool writes |
+| `-NoBrowser` | off | Don't open the browser |
+| `-AcceptDisclaimer` | off | Accept the start-up notice without the prompt, for unattended starts |
+| `-SkipPrerequisites` | off | Don't check or install modules |
+
+Parameters work with the launcher too, for example `Start-StoragePerformanceAnalyzer.cmd -Port 9000`. Use a separate
+`-DataPath` per customer or project, so runs and settings stay apart.
+
+### Where to run it
+
+- **On-premises:** a user PC, file server or application server at each site that will use Azure Storage.
+- **In Azure:** an Azure VM, to separate the network from Azure Storage itself, or to test after a migration. On an
+  Azure VM, the report also records the VM's region and size from Azure's instance metadata.
+
+## Benefits
+
+| For | Benefit |
+| --- | --- |
+| **IT and project leads** | A clear verdict and time-to-migrate in plain language, backed by evidence that holds up in a steering meeting |
+| **Network teams** | Exactly where the time goes, and proof of whether a link, proxy or routing change helped |
+| **Migration engineers** | The real throughput per site, the best parallel setting for AzCopy, and acceptance tests before the cut-over |
+| **Security and compliance** | Read-only, least-privilege roles, no secrets on disk, a localhost-only app, readable source and no telemetry |
+| **Consultants and partners** | A repeatable, documented way to run and report performance tests with customers |
+
+## Security and privacy
+
+- **Local only.** The web app listens on `localhost` only, checks the `Host` header, requires a per-session token on
+  every API call, and uses a strict Content Security Policy. It loads no external scripts, fonts or images.
+- **No secrets on disk.** Access keys and SAS tokens stay in memory. They are never written to disk, settings, reports
+  or AI packs.
+- **No telemetry.** The tool talks only to your storage account, Azure Resource Manager and Azure Monitor
+  (`management.azure.com`), Log Analytics (`api.loganalytics.azure.com`), `time.windows.com` (SNTP clock check), on an
+  Azure VM the local instance metadata endpoint, and, only for the optional module install, your PowerShell repository.
+  Microsoft Entra ID sign-in goes through Azure CLI or Az.Accounts.
+- **Readable source, no binaries.** The C# measurement engine is compiled on your computer when the tool starts, so
+  everything that runs can be reviewed.
+- **Your data stays with you.** Runs are saved in the data folder only. Reports and AI packs include computer, account,
+  container and blob names and IP addresses, so share them only where your organisation allows.
+
+## Limitations
+
+- **Upload (write) speed isn't measured**, because the tool never writes. Confirm it with your migration tool, on test
+  data. Time-to-migrate estimates use the measured read rate, and the report says so.
+- **Results describe** the computer, its network path and the time of the test. They aren't a guarantee or an official
+  benchmark of Azure performance.
+- **Reading blobs is billed** as normal read transactions and data transfer on your Azure bill.
+- **Built and tested for Windows.** With PowerShell 7 on other systems, the file pickers and network adapter details
+  aren't available, and it hasn't been tested there.
+- **On-premises reads** can come from the Windows or storage-array cache.
+
+## Repository layout
+
+```text
+Start-StoragePerformanceAnalyzer.cmd   double-click launcher (execution policy Bypass for that process only)
+Start-StoragePerformanceAnalyzer.ps1   host: start-up checks, local web server, Windows pickers, Azure sign-in, environment evidence
+src/engine/*.cs                        measurement engine (C#, compiled at start-up): REST client, runner, probe, recorder, API, AI pack
+web/                                   the local web app: pages, charts, report renderer, AI pack builder, command generator
+web/img/azure/                         Azure service icons (Microsoft Azure Architecture Icons, unchanged)
+web/img/icons/                         the tool's own icons
+```
+
+At the first start, the tool creates its data folder (`data/`, ignored by git):
+
+```text
+data/
+  settings.json              non-secret settings
+  runs/<runId>/
+    run.json                 the complete, fingerprinted record of the run
+    summary.json             run summary with the SHA-256 of run.json
+    report.html              last exported self-contained report
+    ai-pack.zip              last AI analysis pack (optional)
+    azure-metrics.json       Azure Monitor data (optional)
+    azure-logs.json          StorageBlobLogs rows (optional)
+    notes.json               notes and verdict (optional)
+```
+
+Verify a run at any time with `Get-FileHash .\data\runs\<runId>\run.json -Algorithm SHA256`.
+
+## Troubleshooting and FAQ
+
+<details>
+<summary><b>Troubleshooting</b></summary>
+
+| Symptom | Fix |
+| --- | --- |
+| "running scripts is disabled on this system" | Start with `Start-StoragePerformanceAnalyzer.cmd`, or `powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.ps1` |
+| "is not digitally signed" | The files still carry the downloaded-from-the-internet mark: run `Get-ChildItem -Recurse \| Unblock-File` in the folder |
+| "cannot ask for confirmation" | The session is non-interactive: add `-AcceptDisclaimer` |
+| A module could not be installed | Check internet or proxy access to the PowerShell repository, or install it later with `Install-Module Az.Accounts -Scope CurrentUser` |
+| "This tool is read-only" (HTTP 403) | A request would have changed data, for example an old saved plan with uploads. Choose existing blobs or files to read |
+| "Azure: sign-in needed" or `AADSTS70043` | The sign-in expired: run `az login --tenant <tenant>` and press **Refresh** |
+| Metrics show fewer transactions than issued | Metrics arrive 1-3 minutes after the traffic: fetch again |
+| Logs return no rows | Logs arrive 2-15 minutes after the traffic; check that a diagnostic setting sends blob logs to the workspace |
+| TLS warning about the certificate issuer | A proxy or firewall inspects TLS; the results include its overhead |
+| The AI analysis pack has no PDF | Microsoft Edge or Google Chrome is missing, or a policy blocks headless mode. The pack still has the HTML report |
+
+</details>
+
+<details>
+<summary><b>FAQ</b></summary>
+
+**Does it change anything in Azure or on-premises?**
+No. Every call that could change data is refused by the engine. See [Read-only and nothing deployed](#read-only-and-nothing-deployed).
+
+**Do I need administrator rights?**
+No. The tool runs as your user, listens on localhost and writes only to its data folder.
+
+**Do I need Azure CLI or Az PowerShell?**
+Only for Azure-side evidence (metrics and request logs) with Microsoft Entra ID. Tests with an access key or SAS work
+without them.
+
+**Which Azure services does it work with?**
+Azure Blob Storage, through the blob endpoint. The on-premises baseline works with any folder or UNC path the computer
+can read.
+
+**Does it cost anything in Azure?**
+Reading blobs is billed as normal read transactions and data transfer. Request logs in Log Analytics are billed by your
+workspace, if your team turns them on. The tool itself creates nothing.
+
+**Can I analyse the results with AI?**
+Yes. The **AI analysis pack** is one zip with the report (HTML and PDF), every measurement as CSV, a full context
+document and a ready-made expert prompt for GitHub Copilot (agent mode in VS Code) or Microsoft 365 Copilot. It holds no
+keys or tokens.
+
+**Is it a Microsoft product?**
+No. It's a custom tool, provided as is. See the [disclaimer](#disclaimer).
+
+</details>
+
+## Author
+
+<table>
+  <tr>
+    <td>
+      <b>Zahir Hussain Shah</b><br>
+      Senior Cloud &amp; AI Solution Engineer<br>
+      Microsoft Qatar<br>
+      GitHub: <a href="https://github.com/zhshah">@zhshah</a>
+    </td>
+  </tr>
+</table>
+
+I built this tool to help customers answer one question with evidence instead of estimates: *how will Azure Storage
+really perform from our sites, and how do we prove it?* If it helps you, please **star the repository** and share it.
+Questions and ideas are welcome through [GitHub Issues](https://github.com/zhshah/Storage-Performance-Analyzer/issues);
+this is a personal project, maintained on a best-effort basis.
+
+## Disclaimer
+
+This is not a Microsoft product, and it is not owned, published or supported by Microsoft. It is a custom tool developed
+to help Azure customers analyse Azure Storage performance to and from Azure during the planning and migration stages.
+
+- It is provided "as is", without warranty or support. Use it at your own risk.
+- Results describe the computer, its network path and the time of the test. They aren't a guarantee or an official
+  benchmark of Azure performance.
+- Downloads create real network traffic, and Azure bills read transactions and data transfer as usual.
+
+## License and attributions
+
+The tool's code is released under the [MIT License](LICENSE).
+
+- **Azure service icons** in `web/img/azure/` are Microsoft's
+  [Azure Architecture Icons](https://learn.microsoft.com/azure/architecture/icons/), used unchanged. They remain
+  Microsoft's property, Microsoft's terms for those icons apply, and the MIT License doesn't cover them.
+- The **GitHub mark** on the About page belongs to GitHub, Inc. and only links to the author's GitHub profile.
+- Microsoft, Azure, Microsoft Entra, Microsoft 365, GitHub and GitHub Copilot are trademarks of their respective owners.
