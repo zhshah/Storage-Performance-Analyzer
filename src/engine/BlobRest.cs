@@ -452,6 +452,7 @@ namespace BlobPerfLab
                     if (resp != null) resp.Dispose();
                 }
             }
+            Outbound.Storage(req.Method.Method, req.RequestUri, o.Status, o.T1 - o.T0);
             if (o.Status == 408 || o.Status == 429 || o.Status == 500 || o.Status == 502 || o.Status == 503 || o.Status == 504) o.Transient = true;
             if (o.Status == 503 || o.Status == 429 || (o.Status == 500 && o.Code == "OperationTimedOut")) o.Throttled = true;
             if (!o.Ok && o.Error == null && o.Status > 0) o.Error = "HTTP " + o.Status + (o.Code != null ? " " + o.Code : "");

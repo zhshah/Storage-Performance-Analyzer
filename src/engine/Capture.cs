@@ -28,6 +28,10 @@ namespace BlobPerfLab
         public string container = "";
         public string prefix = "";
         public bool excludeTool = true;
+        // Azure's own services: the storage resource provider (user agent SRP/...) reading the account settings, for example
+        // for the Azure portal, and Microsoft Defender for Cloud probing the account. Never the application. Captures saved
+        // before this option counted them, so it is off when not given.
+        public bool excludeAzure;
 
         static readonly Regex Ipv4 = new Regex(@"^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$", RegexOptions.CultureInvariant);
         static readonly Regex Ipv4Cidr = new Regex(@"^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}/([0-9]|[12]\d|3[0-2])$", RegexOptions.CultureInvariant);
@@ -71,6 +75,7 @@ namespace BlobPerfLab
             f.prefix = Text(Json.Str(d, "prefix", ""), 1024, "The blob path prefix").TrimStart('/');
             if (f.prefix.Length > 0 && f.container.Length == 0) throw new ArgumentException("Enter the container for the blob path prefix.");
             f.excludeTool = Json.Bool(d, "excludeTool", true);
+            f.excludeAzure = Json.Bool(d, "excludeAzure", false);
             return f;
         }
 
@@ -92,6 +97,7 @@ namespace BlobPerfLab
         {
             var c = new List<string>();
             if (excludeTool) c.Add("not(Tool)");
+            if (excludeAzure) c.Add("not(AzureSvc)");
             if (ips.Count > 0)
             {
                 var o = ips.Select(t => Ipv4Cidr.IsMatch(t) ? "ipv4_is_in_range(Ip, \"" + t + "\")" : Ipv4Prefix.IsMatch(t) ? "Ip startswith \"" + t + "\"" : t.IndexOf(':') >= 0 ? "Ip =~ \"" + t + "\"" : "Ip == \"" + t + "\"");
@@ -118,7 +124,8 @@ namespace BlobPerfLab
             if (authType.Length > 0) p.Add("authentication " + authType);
             if (container.Length > 0) p.Add("container " + container + (prefix.Length > 0 ? ", blobs starting with " + prefix : ""));
             string who = p.Count > 0 ? "Requests with " + string.Join("; ", p.ToArray()) : "Every caller of the account";
-            return who + (excludeTool ? " (this tool's own requests left out)" : "");
+            string left = excludeTool && excludeAzure ? "this tool's own requests and Azure's own service requests" : excludeTool ? "this tool's own requests" : excludeAzure ? "Azure's own service requests" : "";
+            return who + (left.Length > 0 ? " (" + left + " left out)" : "");
         }
 
         public Dictionary<string, object> ToDict()
@@ -131,6 +138,7 @@ namespace BlobPerfLab
             d["container"] = container;
             d["prefix"] = prefix;
             d["excludeTool"] = excludeTool;
+            d["excludeAzure"] = excludeAzure;
             d["text"] = Describe();
             return d;
         }
@@ -145,6 +153,13 @@ namespace BlobPerfLab
         public Dictionary<string, object> plan;
         public readonly List<string> subTests = new List<string>();
         public readonly List<Dictionary<string, object>> markers = new List<Dictionary<string, object>>();
+        // How many files or documents the testers plan per sub-test (optional): the live view shows progress against it.
+        public readonly Dictionary<string, int> planned = new Dictionary<string, int>();
+        // The tool's own outbound calls when the capture started, to show and save what it did during the window.
+        public long outboundSeq0;
+        public Dictionary<string, long> outbound0;
+        public Job liveJob;
+        public int livePolls;
         public readonly object sync = new object();
     }
 
@@ -158,13 +173,17 @@ namespace BlobPerfLab
         const string UploadOps = "\"PutBlob\", \"PutBlock\", \"PutBlockList\", \"AppendBlock\", \"PutPage\", \"PutBlockFromURL\", \"PutBlobFromURL\", \"CopyBlob\", \"CopyBlobFromURL\"";
         const string CommitOps = "\"PutBlob\", \"PutBlockList\", \"PutBlobFromURL\", \"CopyBlob\", \"CopyBlobFromURL\"";
         const string PartOps = "\"PutBlock\", \"PutBlockFromURL\", \"AppendBlock\", \"PutPage\"";
-        static readonly string[] ActivityTables = { "scope", "overview", "operations", "minutes", "series", "seconds", "topSeconds", "callers", "errors", "uploads", "uploadFiles", "sizes", "slowest", "containers", "connections", "metricRange", "busy", "flight" };
+        static readonly string[] ActivityTables = { "scope", "overview", "operations", "minutes", "series", "seconds", "topSeconds", "callers", "errors", "uploads", "uploadFiles", "sizes", "slowest", "containers", "connections", "metricRange", "busy", "flight", "blobCounts", "kindScope", "leftOut", "nearby" };
+        // How far before and after the window the analysis looks for the application's requests (a test run before Start or after Stop).
+        const int NearbyMinutes = 60;
 
         ApiResponse RouteCapture(string m, string path, string body, IDictionary extras)
         {
             if (m == "POST" && path == "/api/capture/start") return Ok(StartCapture(Body(body), Extra(extras, "envJson")));
             if (m == "POST" && path == "/api/capture/create") return Ok(CreateCapture(Body(body), Extra(extras, "envJson")));
             if (m == "POST" && path == "/api/capture/marker") return Ok(CaptureMarker(Body(body)));
+            if (m == "POST" && path == "/api/capture/planned") return Ok(CapturePlanned(Body(body)));
+            if (m == "POST" && path == "/api/capture/live") return Ok(JobJson(CaptureLiveJob(Body(body), Extra(extras, "armToken"), Extra(extras, "laToken"))));
             if (m == "GET" && path == "/api/capture/status") return Ok(CaptureStatus());
             if (m == "POST" && path == "/api/capture/stop") return Ok(StopCapture(true));
             if (m == "POST" && path == "/api/capture/discard") return Ok(StopCapture(false));
@@ -195,6 +214,7 @@ namespace BlobPerfLab
                     string v = (Convert.ToString(x, CultureInfo.InvariantCulture) ?? "").Trim().ToUpperInvariant();
                     if (CaseRx.IsMatch(v) && !s.subTests.Contains(v) && s.subTests.Count < 12) s.subTests.Add(v);
                 }
+            SetPlanned(s, Json.Obj(Json.Get(b, "planned")));
             s.name = Clip(Json.Str(b, "name", ""), 200);
             s.operatorName = Clip(Json.Str(b, "operator", ""), 200);
             s.clientLocation = Clip(Json.Str(b, "clientLocation", ""), 300);
@@ -211,6 +231,53 @@ namespace BlobPerfLab
         {
             s = (s ?? "").Trim();
             return s.Length > max ? s.Substring(0, max) : s;
+        }
+
+        // Planned files or documents per sub-test: whole numbers up to a million, 0 or empty removes one.
+        static void SetPlanned(CaptureSession s, Dictionary<string, object> p)
+        {
+            if (p == null) return;
+            lock (s.sync)
+            {
+                foreach (var kv in p)
+                {
+                    string k = (kv.Key ?? "").Trim().ToUpperInvariant();
+                    if (!CaseRx.IsMatch(k) || (s.subTests.Count > 0 && !s.subTests.Contains(k))) throw new ApiError(400, "Not a sub-test of this capture: " + kv.Key);
+                    double v = 0;
+                    if (kv.Value != null && !(kv.Value is string && ((string)kv.Value).Trim().Length == 0))
+                    {
+                        try { v = Convert.ToDouble(kv.Value, CultureInfo.InvariantCulture); }
+                        catch (FormatException) { throw new ApiError(400, "The planned number must be a whole number."); }
+                    }
+                    if (double.IsNaN(v) || v < 0 || v > 1000000 || Math.Floor(v) != v) throw new ApiError(400, "The planned number must be a whole number from 0 to 1,000,000.");
+                    if (v == 0) s.planned.Remove(k);
+                    else s.planned[k] = (int)v;
+                }
+            }
+        }
+
+        string CapturePlanned(Dictionary<string, object> b)
+        {
+            CaptureSession s;
+            lock (gate) s = capture;
+            if (s == null) throw new ApiError(409, "No capture is running.");
+            SetPlanned(s, Json.Obj(Json.Get(b, "planned")));
+            return CaptureStatus();
+        }
+
+        // What the tool itself called since the capture started, per service (storage = Azure Storage requests).
+        static Dictionary<string, object> ToolCalls(CaptureSession s)
+        {
+            var now = Outbound.Totals();
+            var d = new Dictionary<string, object>();
+            foreach (var k in new[] { "storage", "monitor", "logs", "arm", "clock" })
+            {
+                long a, b0 = 0;
+                now.TryGetValue(k, out a);
+                if (s.outbound0 != null) s.outbound0.TryGetValue(k, out b0);
+                d[k] = Math.Max(0, a - b0);
+            }
+            return d;
         }
 
         // Targets and planning figures from Settings, positive numbers only.
@@ -242,6 +309,8 @@ namespace BlobPerfLab
         {
             var s = NewCapture(b, envJson);
             lock (gate) { if (capture != null) throw new ApiError(409, "A capture is already running. Stop it first."); }
+            s.outboundSeq0 = Outbound.Seq;
+            s.outbound0 = Outbound.Totals();
             s.probe = Probe.ClockOnly();
             s.clock = new RunClock();
             s.runId = CaptureRunId(s.testCase);
@@ -249,6 +318,7 @@ namespace BlobPerfLab
             {
                 if (capture != null) throw new ApiError(409, "A capture is already running. Stop it first.");
                 capture = s;
+                Outbound.Detail = true;
             }
             return CaptureStatus();
         }
@@ -298,7 +368,12 @@ namespace BlobPerfLab
             d["startUtc"] = Clock.Iso(AzureTime(s, s.clock.Utc0));
             d["elapsedMs"] = s.clock.Ms();
             d["clock"] = ClockText(s.probe);
-            lock (s.sync) d["markers"] = s.markers.ToList();
+            d["toolCalls"] = ToolCalls(s);
+            lock (s.sync)
+            {
+                d["markers"] = s.markers.ToList();
+                d["planned"] = new Dictionary<string, int>(s.planned);
+            }
             return Json.Serialize(d);
         }
 
@@ -312,7 +387,7 @@ namespace BlobPerfLab
         string StopCapture(bool save)
         {
             CaptureSession s;
-            lock (gate) { s = capture; capture = null; }
+            lock (gate) { s = capture; capture = null; Outbound.Detail = false; }
             if (s == null) throw new ApiError(409, "No capture is running.");
             if (!save) return "{\"discarded\":true}";
             double ms = s.clock.Ms();
@@ -321,6 +396,10 @@ namespace BlobPerfLab
             var extra = new Dictionary<string, object>();
             extra["clientStartUtc"] = Clock.Iso(s.clock.Utc0);
             extra["clientEndUtc"] = s.clock.IsoAt(ms);
+            // The tool's own calls during the window: none of them goes to the storage account of the application.
+            var tool = ToolCalls(s);
+            tool["livePolls"] = s.livePolls;
+            extra["toolCalls"] = tool;
             return SaveCapture(s, from, to, "live", extra);
         }
 
@@ -384,7 +463,11 @@ namespace BlobPerfLab
             d["window"] = win;
             d["filter"] = s.filter.ToDict();
             d["plan"] = s.plan;
-            lock (s.sync) d["markers"] = s.markers.ToList();
+            lock (s.sync)
+            {
+                d["markers"] = s.markers.ToList();
+                d["planned"] = s.planned.Count > 0 ? new Dictionary<string, int>(s.planned) : null;
+            }
             d["probe"] = s.probe;
             d["environment"] = new RawJson(s.envJson);
             string json = Json.Serialize(d);
@@ -407,6 +490,17 @@ namespace BlobPerfLab
         }
 
         // ---------------- KQL ----------------
+        // Columns added to every StorageBlobLogs row: caller IP without the port, this tool's own requests, Azure's own
+        // services, and the kind of request.
+        static string Classify()
+        {
+            var sb = new StringBuilder();
+            sb.Append(@"| extend Ip = iff(CallerIpAddress startswith ""["", extract(@""^\[([^\]]+)\]"", 1, CallerIpAddress), tostring(split(CallerIpAddress, "":"")[0]))").Append('\n');
+            sb.Append("| extend Tool = ClientRequestId startswith \"plab-\" or UserAgentHeader has \"AzureStoragePerformanceAnalyzer\", AzureSvc = UserAgentHeader startswith \"SRP/\" or UserAgentHeader startswith \"MicrosoftDefenderForCloud\"\n");
+            sb.Append("| extend Kind = case(OperationName in (\"GetBlob\", \"QueryBlobContents\"), \"Download\", OperationName in (").Append(UploadOps).Append("), \"Upload\", Category == \"StorageDelete\", \"Delete\", Category == \"StorageWrite\", \"Change\", \"Lookup\")");
+            return sb.ToString();
+        }
+
         static string KqlPrelude(string account, DateTime from, DateTime to, string match)
         {
             var sb = new StringBuilder();
@@ -415,13 +509,11 @@ namespace BlobPerfLab
             sb.Append("let all = StorageBlobLogs\n");
             sb.Append("| where TimeGenerated between (t0 .. t1)\n");
             sb.Append("| where AccountName =~ \"").Append(account).Append("\"\n");
-            sb.Append(@"| extend Ip = iff(CallerIpAddress startswith ""["", extract(@""^\[([^\]]+)\]"", 1, CallerIpAddress), tostring(split(CallerIpAddress, "":"")[0]))").Append('\n');
-            sb.Append("| extend Tool = ClientRequestId startswith \"plab-\" or UserAgentHeader has \"AzureStoragePerformanceAnalyzer\";\n");
+            sb.Append(Classify()).Append(";\n");
             sb.Append("let base = all\n");
             sb.Append("| where ").Append(match).Append('\n');
             sb.Append("| extend Sc = toint(StatusCode)\n");
-            sb.Append("| extend Failed = isnull(Sc) or Sc >= 400, Throttled = MetricResponseType contains \"Throttl\" or MetricResponseType == \"ServerBusyError\"\n");
-            sb.Append("| extend Kind = case(OperationName in (\"GetBlob\", \"QueryBlobContents\"), \"Download\", OperationName in (").Append(UploadOps).Append("), \"Upload\", Category == \"StorageDelete\", \"Delete\", Category == \"StorageWrite\", \"Change\", \"Lookup\");\n");
+            sb.Append("| extend Failed = isnull(Sc) or Sc >= 400, Throttled = MetricResponseType contains \"Throttl\" or MetricResponseType == \"ServerBusyError\";\n");
             return sb.ToString();
         }
 
@@ -451,7 +543,7 @@ namespace BlobPerfLab
             sb.Append("| summarize Start = min(TimeGenerated - DurationMs * 1ms), End = max(TimeGenerated), Committed = maxif(TimeGenerated, OperationName in (").Append(CommitOps).Append(") and not(Failed)), Requests = count(), Parts = countif(OperationName in (").Append(PartOps).Append(")), Bytes = sum(RequestBodySize), FailedRequests = countif(Failed), Ip = take_any(Ip) by ObjectKey\n");
             sb.Append("| extend DurMs = iff(isnull(Committed), real(null), (Committed - Start) / 1ms);\n");
             // 0 scope: everything in the window, before the filter
-            sb.Append("all | summarize All = count(), Tool = countif(Tool), First = min(TimeGenerated), Last = max(TimeGenerated), LastIngest = max(ingestion_time());\n");
+            sb.Append("all | summarize All = count(), Tool = countif(Tool), Azure = countif(AzureSvc), First = min(TimeGenerated), Last = max(TimeGenerated), LastIngest = max(ingestion_time());\n");
             // 1 overview
             sb.Append("base | summarize Requests = count(), Failed = countif(Failed), Throttled = countif(Throttled), BytesIn = sum(RequestBodySize), BytesOut = sum(ResponseBodySize), First = min(TimeGenerated), Last = max(TimeGenerated), FirstStart = min(TimeGenerated - DurationMs * 1ms), BusyMs = sum(DurationMs), LastIngest = max(ingestion_time()), IngestAvgMs = avg((ingestion_time() - TimeGenerated) / 1ms), IngestMaxMs = max((ingestion_time() - TimeGenerated) / 1ms), Callers = dcount(Ip), Blobs = dcount(ObjectKey), ").Append(Pcts).Append(", E2EAvg = avg(DurationMs), Srv50 = percentile(ServerLatencyMs, 50), Srv95 = percentile(ServerLatencyMs, 95), SrvAvg = avg(ServerLatencyMs);\n");
             // 2 operations
@@ -487,7 +579,20 @@ namespace BlobPerfLab
             string perSlice = "summarize Slices = count(), BusyMs = sum(min_of(1.0, F)) * " + stepMs + ", SumMs = sum(F) * " + stepMs + ", Peak = max(F), P95 = percentile(F, 95)";
             sb.Append("bins | summarize F = sum(Ov) / ").Append(stepMs).Append(".0 by B, Kind | ").Append(perSlice).Append(" by Kind | union (bins | summarize F = sum(Ov) / ").Append(stepMs).Append(".0 by B | ").Append(perSlice).Append(" | extend Kind = \"All\") | union (bins | where Doc | summarize F = sum(Ov) / ").Append(stepMs).Append(".0 by B, Kind | ").Append(perSlice).Append(" by Kind | extend Kind = strcat(Kind, \"Doc\")) | extend Avg = iff(BusyMs > 0, SumMs / BusyMs, 0.0), SliceMs = ").Append(stepMs).Append(";\n");
             // 17 requests in flight per timeline bin: average over the bin and the busiest slice in it
-            sb.Append("bins | summarize F = sum(Ov) / ").Append(stepMs).Append(".0 by B | summarize Peak = max(F), Total = sum(F) by T = bin(B, ").Append(binSec).Append("s) | extend Avg = Total * ").Append(stepMs).Append(" / ").Append(binSec * 1000).Append(".0 | project T, Avg, Peak | order by T asc");
+            sb.Append("bins | summarize F = sum(Ov) / ").Append(stepMs).Append(".0 by B | summarize Peak = max(F), Total = sum(F) by T = bin(B, ").Append(binSec).Append("s) | extend Avg = Total * ").Append(stepMs).Append(" / ").Append(binSec * 1000).Append(".0 | project T, Avg, Peak | order by T asc;\n");
+            // 18 distinct documents read (successful reads of 64 KiB or more) and distinct blobs deleted
+            sb.Append("base | where not(Failed) and ((Kind == \"Download\" and ResponseBodySize >= 65536) or Kind == \"Delete\") | summarize by Kind, ObjectKey | summarize Blobs = count() by Kind;\n");
+            string match = f.Kql(account);
+            // 19 every request in the window by kind, and whether it was counted or left out (this tool, Azure's own services,
+            // or a caller the filter does not match)
+            sb.Append("all | summarize Requests = count(), First = min(TimeGenerated), Last = max(TimeGenerated) by Kind, Reason = case((").Append(match).Append("), \"Counted\", Tool, \"Tool\", AzureSvc, \"Azure\", \"Filter\");\n");
+            // 20 the callers the filter leaves out, other than this tool and Azure's own services
+            sb.Append("all | where not(").Append(match).Append(") and not(Tool) and not(AzureSvc) | summarize Requests = count(), Last = max(TimeGenerated), Kinds = make_set(Kind, 5) by Ip, AuthenticationType, UserAgent = substring(UserAgentHeader, 0, 160) | extend Kinds = strcat_array(Kinds, \", \") | top 10 by Requests desc;\n");
+            // 21 requests that match the filter (not this tool, not Azure's own services) in the hour before and after the window,
+            // by kind: a test that ran before Start or after Stop
+            sb.Append("StorageBlobLogs\n| where TimeGenerated between ((t0 - ").Append(NearbyMinutes).Append("m) .. (t1 + ").Append(NearbyMinutes).Append("m)) and (TimeGenerated < t0 or TimeGenerated > t1)\n| where AccountName =~ \"").Append(account).Append("\"\n").Append(Classify()).Append('\n');
+            sb.Append("| where (").Append(match).Append(") and not(Tool) and not(AzureSvc)\n");
+            sb.Append("| summarize Requests = count(), First = min(TimeGenerated), Last = max(TimeGenerated), Callers = dcount(Ip), Example = take_any(strcat(Ip, \" \", substring(UserAgentHeader, 0, 80))) by Side = iff(TimeGenerated < t0, \"Before\", \"After\"), Kind");
             return sb.ToString();
         }
 
@@ -676,6 +781,9 @@ namespace BlobPerfLab
             {
                 d["peakOpsPerSec"] = Json.Num(all, "Peak", 0);
                 d["p95OpsPerSec"] = Json.Num(all, "P95", 0);
+                // Over the seconds with at least one request, like the peak and p95: a single 35 ms request is 1 per second, not 29.
+                double secs = Json.Num(all, "ActiveSeconds", 0);
+                if (secs > 0) d["opsPerSec"] = Math.Round(Json.Num(all, "Total", 0) / secs, 3);
             }
             var up = TableRows(tables.ContainsKey("uploads") ? tables["uploads"] : null).FirstOrDefault();
             if (up != null && Json.Num(up, "Files", 0) > 0)
@@ -683,6 +791,12 @@ namespace BlobPerfLab
                 d["filesUploaded"] = Json.Num(up, "CommittedFiles", 0);
                 d["fileP50Ms"] = Json.Num(up, "Dur50", double.NaN);
                 d["fileP95Ms"] = Json.Num(up, "Dur95", double.NaN);
+            }
+            foreach (var r in TableRows(tables.ContainsKey("blobCounts") ? tables["blobCounts"] : null))
+            {
+                string kind = Json.Str(r, "Kind", "");
+                if (kind == "Download") d["documentsRead"] = Json.Num(r, "Blobs", 0);
+                else if (kind == "Delete") d["blobsDeleted"] = Json.Num(r, "Blobs", 0);
             }
             d["windowMs"] = Math.Round((to - from).TotalMilliseconds, 1);
             return d;
@@ -702,7 +816,7 @@ namespace BlobPerfLab
             {
                 job.message = "Querying StorageBlobLogs";
                 job.progress = 0.2;
-                var res = await LaQuery(ws, token, kql, m0.AddMinutes(-10), m1.AddMinutes(10)).ConfigureAwait(false);
+                var res = await LaQuery(ws, token, kql, c.from.AddMinutes(-NearbyMinutes - 1), c.to.AddMinutes(NearbyMinutes + 1)).ConfigureAwait(false);
                 var doc = new Dictionary<string, object>();
                 doc["schema"] = "blobperflab.azureactivity/1";
                 doc["source"] = "loganalytics-rest";
@@ -813,7 +927,7 @@ namespace BlobPerfLab
             var sb = new StringBuilder(KqlPrelude(account, from, to, f.Kql(account)));
             sb.Append("base | summarize Requests = count(), Uploads = countif(Kind == \"Upload\"), Downloads = countif(Kind == \"Download\"), Lookups = countif(Kind == \"Lookup\"), Changes = countif(Kind in (\"Change\", \"Delete\")), Failed = countif(Failed), BytesIn = sum(RequestBodySize), BytesOut = sum(ResponseBodySize), Callers = dcount(Ip) by T = bin(TimeGenerated, ").Append(binMin).Append("m) | order by T asc;\n");
             sb.Append("base | summarize Requests = count(), BytesIn = sum(RequestBodySize), BytesOut = sum(ResponseBodySize), First = min(TimeGenerated), Last = max(TimeGenerated), Ops = make_set(OperationName, 10) by Ip, AuthenticationType, ObjectId = RequesterObjectId, AppId = RequesterAppId, Upn = RequesterUpn, UserAgent = substring(UserAgentHeader, 0, 200) | extend Ops = strcat_array(Ops, \", \") | top 25 by Requests desc;\n");
-            sb.Append("all | summarize All = count(), Tool = countif(Tool), Last = max(TimeGenerated), LastIngest = max(ingestion_time())");
+            sb.Append("all | summarize All = count(), Tool = countif(Tool), Azure = countif(AzureSvc), Last = max(TimeGenerated), LastIngest = max(ingestion_time())");
             string kql = sb.ToString();
             return StartJob("azure-activity-scan", async (job) =>
             {
@@ -869,6 +983,191 @@ namespace BlobPerfLab
                 outDoc["points"] = points.Values.ToList();
                 return Json.Serialize(outDoc);
             });
+        }
+
+        // ---------------- live view of a running capture ----------------
+        // What Azure has recorded so far for the running window: the request logs with the capture's filter (complete for
+        // each request about one to a few minutes after it, as Log Analytics ingests them) and Azure Monitor transactions
+        // per API for the whole account (each minute one to three minutes late). Both only read; neither touches the
+        // storage account. The tool's own outbound calls since the start come with it.
+        static readonly string[] LiveTables = { "scope", "kinds", "overall", "files", "blobs", "bins", "binAll", "seconds", "busy", "flight", "recent", "operations", "callers", "leftOut", "failed" };
+
+        static int LiveBinSeconds(double windowSec)
+        {
+            int[] nice = { 5, 10, 15, 30, 60, 120, 300, 600, 900 };
+            double want = windowSec / 60.0;
+            foreach (int n in nice) if (n >= want) return n;
+            return 1800;
+        }
+
+        static DateTime MinuteFloor(DateTime t) { return new DateTime(t.Year, t.Month, t.Day, t.Hour, t.Minute, 0, DateTimeKind.Utc); }
+
+        static string LiveKql(string account, DateTime from, DateTime to, CaptureFilter f, int binSec, int stepMs)
+        {
+            string match = f.Kql(account);
+            var sb = new StringBuilder(KqlPrelude(account, from, to, match));
+            sb.Append("let docs = base | extend Doc = not(Failed) and ((Kind == \"Download\" and ResponseBodySize >= 65536) or (Kind == \"Upload\" and RequestBodySize >= 65536));\n");
+            sb.Append("let bins = materialize(docs\n| extend S0 = TimeGenerated - coalesce(DurationMs, 0.0) * 1ms\n| extend B0 = bin(S0, ").Append(stepMs).Append("ms), B1 = bin(TimeGenerated, ").Append(stepMs).Append("ms)\n");
+            sb.Append("| mv-expand B = range(B0, B1, ").Append(stepMs).Append("ms) to typeof(datetime)\n| extend Ov = max_of(0.0, (min_of(TimeGenerated, B + ").Append(stepMs).Append("ms) - max_of(S0, B)) / 1ms)\n| project B, Kind, Doc, Ov);\n");
+            sb.Append("let secs = materialize(base | summarize N = count() by S = bin(TimeGenerated, 1s));\n");
+            // 0 every caller so far, and how late the records arrive
+            sb.Append("all | summarize All = count(), Tool = countif(Tool), Azure = countif(AzureSvc), Last = max(TimeGenerated), LastIngest = max(ingestion_time()), IngestAvgMs = avg((ingestion_time() - TimeGenerated) / 1ms), IngestMaxMs = max((ingestion_time() - TimeGenerated) / 1ms);\n");
+            // 1 per kind, with documents (successful transfers of 64 KiB or more) and small transfers
+            sb.Append("docs | summarize Requests = count(), Failed = countif(Failed), Throttled = countif(Throttled), BytesIn = sum(RequestBodySize), BytesOut = sum(ResponseBodySize), Docs = countif(Doc), DocBytes = sumif(iff(Kind == \"Upload\", RequestBodySize, ResponseBodySize), Doc), Small = countif(not(Failed) and not(Doc) and Kind in (\"Upload\", \"Download\")), E2E50 = percentile(DurationMs, 50), E2E95 = percentile(DurationMs, 95), Srv50 = percentile(ServerLatencyMs, 50), First = min(TimeGenerated - DurationMs * 1ms), Last = max(TimeGenerated) by Kind;\n");
+            // 2 every request
+            sb.Append("base | summarize Requests = count(), Failed = countif(Failed), Throttled = countif(Throttled), Callers = dcount(Ip), BytesIn = sum(RequestBodySize), BytesOut = sum(ResponseBodySize), E2E50 = percentile(DurationMs, 50), E2E95 = percentile(DurationMs, 95), E2E99 = percentile(DurationMs, 99), Srv50 = percentile(ServerLatencyMs, 50), Srv95 = percentile(ServerLatencyMs, 95), First = min(TimeGenerated - DurationMs * 1ms), Last = max(TimeGenerated);\n");
+            // 3 blobs written, and those committed (Put Blob or Put Block List succeeded)
+            sb.Append("base | where Kind == \"Upload\" | summarize C = countif(OperationName in (").Append(CommitOps).Append(") and not(Failed)) by ObjectKey | summarize Files = count(), Committed = countif(C > 0);\n");
+            // 4 distinct documents read (64 KiB or more) and distinct blobs deleted
+            sb.Append("docs | where (Kind == \"Download\" and Doc) or (Kind == \"Delete\" and not(Failed)) | summarize by Kind, ObjectKey | summarize Blobs = count() by Kind;\n");
+            // 5 activity per interval and kind
+            sb.Append("base | summarize Requests = count(), Failed = countif(Failed), BytesIn = sum(RequestBodySize), BytesOut = sum(ResponseBodySize) by T = bin(TimeGenerated, ").Append(binSec).Append("s), Kind | order by T asc;\n");
+            // 6 every request per interval: typical and p95 time, busiest second
+            sb.Append("base | summarize Requests = count(), E2E50 = percentile(DurationMs, 50), E2E95 = percentile(DurationMs, 95) by T = bin(TimeGenerated, ").Append(binSec).Append("s) | join kind=leftouter (secs | summarize PeakSec = max(N) by T = bin(S, ").Append(binSec).Append("s)) on T | project T, Requests, E2E50, E2E95, PeakSec | order by T asc;\n");
+            // 7 requests per second
+            sb.Append("secs | summarize Peak = max(N), P95 = percentile(N, 95), ActiveSeconds = count(), Total = sum(N);\n");
+            // 8 busy time and requests in flight per kind, for documents and for every request (as in the analysis)
+            string perSlice = "summarize BusyMs = sum(min_of(1.0, F)) * " + stepMs + ", Peak = max(F)";
+            sb.Append("bins | summarize F = sum(Ov) / ").Append(stepMs).Append(".0 by B, Kind | ").Append(perSlice).Append(" by Kind | union (bins | summarize F = sum(Ov) / ").Append(stepMs).Append(".0 by B | ").Append(perSlice).Append(" | extend Kind = \"All\") | union (bins | where Doc | summarize F = sum(Ov) / ").Append(stepMs).Append(".0 by B, Kind | ").Append(perSlice).Append(" by Kind | extend Kind = strcat(Kind, \"Doc\"));\n");
+            // 9 requests in flight per interval
+            sb.Append("bins | summarize F = sum(Ov) / ").Append(stepMs).Append(".0 by B | summarize Peak = max(F), Total = sum(F) by T = bin(B, ").Append(binSec).Append("s) | extend Avg = Total * ").Append(stepMs).Append(" / ").Append(binSec * 1000).Append(".0 | project T, Avg, Peak | order by T asc;\n");
+            // 10 the latest requests
+            sb.Append("base | top 40 by TimeGenerated desc | project TimeGenerated, OperationName, Kind, StatusCode, StatusText, DurationMs, ServerLatencyMs, RequestBodySize, ResponseBodySize, ObjectKey, Ip, AuthenticationType, UserAgent = substring(UserAgentHeader, 0, 160), Failed, Ingested = ingestion_time();\n");
+            // 11 operations
+            sb.Append("base | summarize Requests = count(), Failed = countif(Failed), E2E50 = percentile(DurationMs, 50) by Kind, OperationName | order by Requests desc;\n");
+            // 12 callers counted
+            sb.Append("base | summarize Requests = count(), Last = max(TimeGenerated) by Ip, AuthenticationType, UserAgent = substring(UserAgentHeader, 0, 160) | top 8 by Requests desc;\n");
+            // 13 requests on the account the filter leaves out: this tool, Azure's own service, other callers
+            sb.Append("all | where not(").Append(match).Append(") | summarize Requests = count(), Last = max(TimeGenerated), Ops = make_set(OperationName, 6) by Reason = case(Tool, \"Tool\", AzureSvc, \"Azure\", \"Other\"), Ip, UserAgent = substring(UserAgentHeader, 0, 160) | extend Ops = strcat_array(Ops, \", \") | top 8 by Requests desc;\n");
+            // 14 the newest requests that did not succeed
+            sb.Append("base | where Failed or Throttled | top 10 by TimeGenerated desc | project TimeGenerated, OperationName, Kind, StatusCode, StatusText, ObjectKey, Ip, UserAgent = substring(UserAgentHeader, 0, 160)");
+            return sb.ToString();
+        }
+
+        Job CaptureLiveJob(Dictionary<string, object> b, string armToken, string laToken)
+        {
+            CaptureSession s;
+            lock (gate) s = capture;
+            if (s == null) throw new ApiError(409, "No capture is running.");
+            lock (s.sync) { if (s.liveJob != null && s.liveJob.status == "running") return s.liveJob; }
+            string ws = s.workspaceId;
+            if (ws == null)
+            {
+                string w = (Json.Str(b, "workspaceId", "") ?? "").Trim();
+                if (GuidRx.IsMatch(w)) ws = w.ToLowerInvariant();
+            }
+            string rid = s.resourceId;
+            if (rid == null)
+            {
+                string r = (Json.Str(b, "resourceId", "") ?? "").Trim();
+                var m = AccountIdRx.Match(r);
+                if (m.Success && string.Equals(m.Groups[1].Value, s.account, StringComparison.OrdinalIgnoreCase)) rid = r;
+            }
+            DateTime from = AzureTime(s, s.clock.Utc0), to = AzureTime(s, s.clock.UtcAt(s.clock.Ms()));
+            double sec = Math.Max(1, (to - from).TotalSeconds);
+            int binSec = LiveBinSeconds(sec), stepMs = BusyStepMs(sec);
+            string kql = LiveKql(s.account, from, to, s.filter, binSec, stepMs);
+            DateTime m0 = MinuteFloor(from).AddMinutes(-1), m1 = MinuteFloor(to).AddMinutes(2);
+            string murl = rid == null ? null : "https://management.azure.com" + rid + "/blobServices/default/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnamespace=" + Esc("Microsoft.Storage/storageAccounts/blobServices")
+                + "&timespan=" + Esc(Clock.Iso(m0) + "/" + Clock.Iso(m1)) + "&interval=PT1M&metricnames=" + Esc("Transactions,Ingress,Egress") + "&aggregation=Total&$filter=" + Esc("ApiName eq '*'") + "&top=100";
+            var job = StartJob("capture-live", async (j) =>
+            {
+                var doc = new Dictionary<string, object>();
+                doc["from"] = Clock.Iso(from);
+                doc["to"] = Clock.Iso(to);
+                doc["binSec"] = binSec;
+                doc["sliceMs"] = stepMs;
+                doc["workspaceId"] = ws;
+                Task<KeyValuePair<int, string>> la = laToken != null && ws != null ? LaQuery(ws, laToken, kql, from.AddMinutes(-10), to.AddMinutes(5)) : null;
+                Task<KeyValuePair<int, string>> mon = armToken != null && murl != null ? AzureCall(HttpMethod.Get, murl, armToken, null) : null;
+                var logs = new Dictionary<string, object>();
+                if (la == null) logs["skipped"] = laToken == null ? "signin" : "workspace";
+                else
+                {
+                    try
+                    {
+                        var res = await la.ConfigureAwait(false);
+                        if (TableMissing(res)) logs["tableMissing"] = true;
+                        else if (res.Key != 200) logs["error"] = "Log Analytics: " + AzureError(res);
+                        else
+                        {
+                            var list = LaTables(res.Value);
+                            var tables = new Dictionary<string, object>();
+                            for (int i = 0; i < LiveTables.Length && i < list.Count; i++) tables[LiveTables[i]] = list[i];
+                            logs["tables"] = tables;
+                        }
+                    }
+                    catch (Exception ex) { logs["error"] = BlobRest.Flatten(ex); }
+                }
+                doc["logs"] = logs;
+                var met = new Dictionary<string, object>();
+                if (mon == null) met["skipped"] = armToken == null ? "signin" : "resource";
+                else
+                {
+                    try
+                    {
+                        var r = await mon.ConfigureAwait(false);
+                        if (r.Key < 200 || r.Key >= 300) met["error"] = "Azure Monitor: " + AzureError(r);
+                        else ParseMetricsByApi(r.Value, from, met);
+                    }
+                    catch (Exception ex) { met["error"] = BlobRest.Flatten(ex); }
+                }
+                doc["metrics"] = met;
+                doc["fetchedUtc"] = Clock.Iso(DateTime.UtcNow);
+                doc["toolCalls"] = ToolCalls(s);
+                doc["toolLog"] = Outbound.Since(s.outboundSeq0, 60);
+                return Json.Serialize(doc);
+            });
+            lock (s.sync) { s.liveJob = job; s.livePolls++; }
+            return job;
+        }
+
+        // Azure Monitor transactions, ingress and egress per API (ApiName): totals since the capture started and per minute.
+        static void ParseMetricsByApi(string json, DateTime from, Dictionary<string, object> met)
+        {
+            var apis = new SortedDictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);
+            var points = new SortedDictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+            DateTime f0 = MinuteFloor(from);
+            foreach (var m in Json.Arr(Json.Get(TryObj(json), "value")) ?? new List<object>())
+            {
+                string name = Json.Str(Json.Obj(Json.Get(Json.Obj(m), "name")), "value", "");
+                foreach (var ts in Json.Arr(Json.Get(Json.Obj(m), "timeseries")) ?? new List<object>())
+                {
+                    string api = "";
+                    foreach (var md in Json.Arr(Json.Get(Json.Obj(ts), "metadatavalues")) ?? new List<object>())
+                    {
+                        var mdd = Json.Obj(md);
+                        if (string.Equals(Json.Str(Json.Obj(Json.Get(mdd, "name")), "value", ""), "apiname", StringComparison.OrdinalIgnoreCase)) api = Json.Str(mdd, "value", "");
+                    }
+                    foreach (var p in Json.Arr(Json.Get(Json.Obj(ts), "data")) ?? new List<object>())
+                    {
+                        var pd = Json.Obj(p);
+                        string t = Json.Str(pd, "timeStamp", null);
+                        if (t == null || !pd.ContainsKey("total")) continue;
+                        double v = Json.Num(pd, "total", 0);
+                        Dictionary<string, object> row;
+                        if (!points.TryGetValue(t, out row)) { row = new Dictionary<string, object>(); row["t"] = t; points[t] = row; }
+                        row[name] = Json.Num(row, name, 0) + v;
+                        DateTime tt;
+                        if (v > 0 && DateTime.TryParse(t, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out tt) && tt >= f0)
+                        {
+                            Dictionary<string, double> a;
+                            if (!apis.TryGetValue(api, out a)) { a = new Dictionary<string, double>(); apis[api] = a; }
+                            double old;
+                            a.TryGetValue(name, out old);
+                            a[name] = old + v;
+                        }
+                    }
+                }
+            }
+            met["points"] = points.Values.ToList();
+            met["apis"] = apis.Select(kv =>
+            {
+                var d = new Dictionary<string, object>();
+                d["api"] = kv.Key;
+                foreach (var x in kv.Value) d[x.Key] = x.Value;
+                return (object)d;
+            }).ToList();
         }
 
         // ---------------- Azure Monitor configuration of an account ----------------

@@ -14,7 +14,7 @@ Read-only. Nothing to install. Nothing deployed.
 ![Deploys: nothing](https://img.shields.io/badge/deploys-nothing-2ea44f)
 ![PowerShell 5.1 and 7+](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
-![Version 1.2.0](https://img.shields.io/badge/version-1.2.0-6f42c1)
+![Version 1.3.0](https://img.shields.io/badge/version-1.3.0-6f42c1)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -99,6 +99,11 @@ That is the kind of answer the tool is built for: a number, the reason behind it
   uploads and downloads, time per file, requests per second, requests in flight, response times and errors, filtered
   to the application's servers. It sends nothing to the storage account, so it runs on any computer with an Azure
   sign-in.
+- **Live view of an app-driven test:** while a capture runs, the page shows what Azure has recorded so far, about one
+  to two minutes behind: a lane per sub-test with Start and Finish buttons, a timer and the requests Azure logged for
+  it, optional planned numbers with a progress bar (for example 37 of 50 files saved), the latest requests with their
+  blob, size, time and result, the failed ones, who made them, Azure Monitor for the whole account, and every call
+  the tool itself made (0 to the storage account).
 - **Application recorder:** time the real application while testers press a key at each moment, and see when each
   file appears in Azure.
 - **Live dashboard:** throughput, requests in flight, CPU and network adapter counters, sampled every 250 ms.
@@ -171,15 +176,22 @@ whether the logs are complete, and Azure Monitor evidence (ingress, egress, tran
 1. **Check the logging.** The *Azure monitoring set-up* page shows whether a diagnostic setting sends the blob
    service's `StorageRead`, `StorageWrite` and `StorageDelete` logs to a Log Analytics workspace, and which one.
 2. **Tick the sub-tests and run them in the application.** Tick what the testers will do (one sub-test per capture,
-   or several), then start and stop a capture in the tool while they work (a start and finish marker per sub-test
-   notes the moments), or enter the time window afterwards. *Find activity* shows when the account was busy and who
-   called it.
-3. **Filter to the application.** Count every caller, or only the application's servers by caller IP address (prefix
-   or range), identity, authentication type, user agent, container or blob path. The tool's own requests are left out.
-4. **Read the result.** Azure publishes the logs 2 to 15 minutes after each request; while the tool is open, it
-   analyses the window about 3, 7, 13 and 21 minutes after its end. The report opens with one result per ticked
-   sub-test, then the detail, and checks the logs against Azure Monitor's transaction counts, so missing log
-   categories are flagged.
+   or several), with the planned number of files or documents if you know it, then start a capture in the tool while
+   they work, or enter the time window afterwards. *Find activity* shows when the account was busy and who called it.
+3. **Follow it live.** Each sub-test has a lane that says what to do in the application and what Azure records for it.
+   Press Start and Finish as the testers begin and end it: the lane shows the time it took and the requests Azure
+   logged, with files saved, documents read, deletes, requests per second and response time, and the planned against
+   the logged number. The latest requests, the failed ones, the callers and the tool's own calls are listed below.
+   Requests appear about one to two minutes after they happen, because Azure publishes its logs with a short delay.
+4. **Filter to the application.** Count every caller, or only the application's servers by caller IP address (prefix
+   or range), identity, authentication type, user agent, container or blob path. The tool's own requests and Azure's
+   own requests (its storage resource provider reading the account settings, Microsoft Defender for Cloud checking the
+   account) are left out.
+5. **Read the result.** After Stop the tool saves the window and sends nothing to the storage account; Azure publishes
+   the last logs a few minutes later, and while the tool is open it analyses the window about 3, 7, 13 and 21 minutes
+   after its end (the results page counts down to each pass). The report opens with one result per ticked sub-test,
+   with its marked time and the planned against the logged number, then the detail, and checks the logs against Azure
+   Monitor's transaction counts, so missing log categories are flagged.
 
 Throughput is the bytes moved divided by the time requests of that kind were running; time per file runs from the first
 byte Azure received to the commit of the blob. A capture shows the storage side: the time users wait inside the
@@ -488,6 +500,22 @@ read tests.
 **Where must it run for an activity capture?**
 Anywhere with an Azure sign-in that can read the account's metrics and the workspace. A capture never connects to the
 storage account, so the application server isn't needed.
+
+**Does the tool upload, download or connect to the storage account during an app-driven test?**
+No. The application makes every request. The tool reads Azure Monitor and Log Analytics (every 30 seconds while the
+live view is open, and a few times after Stop) and checks its clock once against `time.windows.com`. The live view
+lists each of these calls and counts the tool's requests to Azure Storage (0); Azure's own logs confirm it. Requests by
+Azure itself (its storage resource provider reading the account settings, for example for the Azure portal, and
+Microsoft Defender for Cloud checking the account) are left out and shown separately, so an idle window reads as "no
+application activity".
+
+**A sub-test shows no result. Was the data lost?**
+The report says why, per sub-test, from the request logs and Azure Monitor (which counts every request to the account,
+whatever the logs hold): **Not carried out** (no such request reached the account in the window), **Left out by the
+filter** (the card names the caller), **Outside the window** (made shortly before Start or after Stop, with the times),
+**Not in the logs** (Azure Monitor counted requests the logs don't hold: check the diagnostic setting) or **Not seen
+yet** (the logs are still arriving). Waiting longer never adds requests that Azure didn't receive; when you press Stop
+with nothing logged from the application, the live view asks first.
 
 **How do I see whether Azure Monitor is on for the account, and which workspace it uses?**
 Sign in, open *Azure monitoring set-up* and enter the account. The tool lists every diagnostic setting of the account

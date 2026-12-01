@@ -20,18 +20,32 @@
   R.CAP_KIND = KIND;
   R.TC_CAP = {
     UPLOAD: { title: 'Bulk upload', text: 'The application uploads a batch of documents.', focus: 'upload', icon: 'upload', example: 'For example 25 to 50 documents of different sizes.',
+      todo: 'Upload the batch of test documents through the application (for example 25 to 50 files of different sizes) and wait until it confirms every upload.',
+      records: 'Put Blob for each smaller file; Put Block for each part of a large file, then Put Block List to save it.', plan: { unit: 'files', label: 'files to upload' },
       question: 'How fast does the application upload a batch of documents?', metrics: ['upload throughput', 'files and sizes', 'time per file from first byte to commit', 'Put Blob and Put Block times', 'failed uploads'] },
     DOWNLOAD: { title: 'Bulk retrieval', text: 'The application retrieves a batch of documents.', focus: 'download', icon: 'download', example: 'For example 10 to 20 documents.',
+      todo: 'Open or download the test documents through the application (for example 10 to 20 documents), one after another or as a batch.',
+      records: 'Get Blob for each document read, with the bytes sent; large documents can be read in several ranges.', plan: { unit: 'documents', label: 'documents to retrieve' },
       question: 'How fast does the application retrieve documents?', metrics: ['download throughput', 'documents and sizes', 'time per read', 'small reads', 'failed reads'] },
     CONCUR: { title: 'Concurrent operations', text: 'Several users upload and retrieve documents through the application at the same time.', focus: 'concurrency', icon: 'entra-users', example: 'For example 2 or 3 users at once, one with a large document.',
+      todo: 'Let two or three users upload and retrieve documents through the application at the same time, one of them with a large document.',
+      records: 'Requests from several users that overlap in time: the tool counts how many were running at once and whether Azure throttled any.',
       question: 'Does the application hold up when several users work at the same time?', metrics: ['requests in flight', 'throughput under load', 'response time under load', 'throttling'] },
     IOPS: { title: 'Many small operations (IOPS)', text: 'The application makes many small requests: searches, properties, thumbnails, small reads.', focus: 'iops', icon: 'ops', example: 'For example browsing, previews and searches.',
+      todo: 'Browse folders, open previews and run searches quickly in the application: many small requests in a short time.',
+      records: 'Many small Get Blob, Get Blob Properties and List Blobs requests: the tool counts them per second.',
       question: 'How many requests per second does the application make?', metrics: ['requests per second (peak, p95, average)', 'busiest second', 'share of small requests', 'request time'] },
     LAT: { title: 'Response time (latency)', text: 'How long each request of the application takes, typically and at worst.', focus: 'latency', icon: 'stopwatch', example: 'Any use of the application: every request is timed.',
+      todo: 'Use the application as usual: every request it makes is timed, so no special action is needed.',
+      records: 'The duration of every request (DurationMs) and the part Azure Storage spent processing it (ServerLatencyMs).',
       question: 'How long does each request of the application take?', metrics: ['request time p50, p95 and p99', 'Azure Storage processing time', 'network and transfer share', 'time per operation'] },
     META: { title: 'Listing, search and properties', text: 'Folder listings, searches and property reads by the application.', focus: 'lookup', icon: 'search', example: 'For example opening folders and reading document properties.',
+      todo: 'Open folders, search for documents and view their properties in the application.',
+      records: 'List Blobs, Get Blob Properties, Get Blob Metadata and similar requests, each timed.',
       question: 'How quickly do listings, searches and property reads answer?', metrics: ['requests by operation', 'time per request', 'Azure Storage processing time', 'failed requests'] },
     DEL: { title: 'Delete and clean-up', text: 'The application deletes or moves documents.', focus: 'delete', icon: 'delete', example: 'For example removing test documents.',
+      todo: 'Delete (or move) the test documents in the application.',
+      records: 'Delete Blob for each document removed.', plan: { unit: 'documents', label: 'documents to delete' },
       question: 'How quickly does the application delete documents?', metrics: ['deletes', 'time per delete', 'failed deletes'] },
     MIX: { title: 'Mixed workload', text: 'Normal use of the application: everything it does on the storage account.', focus: 'mixed' },
     OTHER: { title: 'Other activity', text: 'Any activity on the storage account in the window.', focus: 'mixed' }
@@ -56,6 +70,44 @@
     if (list.length === R.CAP_SUBS.length) return 'All activity (' + list.length + ' sub-tests)';
     return list.length <= 3 ? list.map(function (k) { return R.TC_CAP[k].title; }).join(' + ') : list.length + ' sub-tests';
   };
+  // The periods a sub-test ran, from its markers ("Bulk upload started" ... "Bulk upload finished"); e = null while it runs,
+  // s = null for a finish without a start.
+  R.capIntervals = function (markers, k) {
+    const t = R.TC_CAP[k].title, out = [];
+    (markers || []).slice().sort(function (a, b) { return Date.parse(a.utc) - Date.parse(b.utc); }).forEach(function (m) {
+      const at = Date.parse(m.utc);
+      if (m.label === t + ' started') out.push({ s: at, e: null });
+      else if (m.label === t + ' finished') {
+        const last = out[out.length - 1];
+        if (last && last.e === null) last.e = at; else out.push({ s: null, e: at });
+      }
+    });
+    return out;
+  };
+  // "21:25:10": a time of day in the display time zone.
+  R.capClock = function (msv) {
+    try { return new Intl.DateTimeFormat('en-GB', { timeZone: PL.timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(msv)); }
+    catch (e) { return new Date(msv).toISOString().substring(11, 19); }
+  };
+  // Azure's own services: the storage resource provider (it reads the account settings, for example for the Azure portal)
+  // and Microsoft Defender for Cloud (it probes the account). Never the application; new captures leave them out.
+  R.azureSvcName = function (userAgent) {
+    const ua = String(userAgent || '');
+    return /^SRP\//.test(ua) ? 'storage resource provider' : /^MicrosoftDefenderForCloud/.test(ua) ? 'Microsoft Defender for Cloud' : '';
+  };
+  R.isAzureSvc = function (userAgent) { return !!R.azureSvcName(userAgent); };
+  // The kind of request of an Azure Monitor API name, as the analysis classifies log records.
+  const UPLOAD_APIS = ['PutBlob', 'PutBlock', 'PutBlockList', 'AppendBlock', 'PutPage', 'PutBlockFromURL', 'PutBlobFromURL', 'CopyBlob', 'CopyBlobFromURL'];
+  R.capApiKind = function (api) {
+    if (UPLOAD_APIS.indexOf(api) >= 0) return 'Upload';
+    if (api === 'GetBlob' || api === 'QueryBlobContents') return 'Download';
+    if (/^(Delete|Undelete)/.test(api)) return 'Delete';
+    if (/^(Set|Put|Create|Lease|Acquire|Release|Renew|Break|Change|Abort|Incremental|Seal|Copy)/.test(api)) return 'Change';
+    return 'Lookup';
+  };
+  // The kinds of request each sub-test is about (null: every request) and how the report names them.
+  const SUB_KINDS = { UPLOAD: ['Upload'], DOWNLOAD: ['Download'], META: ['Lookup'], DEL: ['Delete'], CONCUR: null, IOPS: null, LAT: null };
+  const SUB_WHAT = { UPLOAD: 'uploads', DOWNLOAD: 'downloads', META: 'listing, search or property requests', DEL: 'deletes', CONCUR: 'requests', IOPS: 'requests', LAT: 'requests' };
 
   function n(v) { const x = Number(v); return v === null || v === undefined || v === '' || isNaN(x) ? NaN : x; }
   function ms(v) { return Date.parse(v); }
@@ -68,6 +120,15 @@
   function busyMs(b) { return b ? (b.BusyMs !== undefined && b.BusyMs !== null ? n(b.BusyMs) : n(b.Slices) * n(b.SliceMs)) : NaN; }
   function flight(v) { v = n(v); return isNaN(v) ? '-' : v >= 10 ? PL.int(v) : PL.num(v, 1); }
   R.captureFlight = flight;
+  function uaShort(ua) { const s = String(ua || '').trim(); const m = /^[^\s(]+/.exec(s); return m ? m[0] : s.substring(0, 40); }
+  // Azure Monitor transactions per API over the whole metrics range, every response type (null: no metrics attached).
+  function metricTxByApi(doc) {
+    const series = PL.metricSeries(doc).filter(function (x) { return x.metric === 'Transactions' && x.dims.apiname; });
+    if (!series.length) return null;
+    const out = {};
+    series.forEach(function (x) { out[x.dims.apiname] = (out[x.dims.apiname] || 0) + PL.sum(x.points, function (p) { return p.total || 0; }); });
+    return out;
+  }
 
   // The result tables of azure-activity.json as row objects.
   function data(bundle) {
@@ -78,7 +139,8 @@
       act: act, derived: act.derived || {}, scope: rows('scope')[0] || {}, overview: rows('overview')[0] || {}, ops: rows('operations'),
       minutes: rows('minutes'), series: rows('series'), seconds: rows('seconds'), topSeconds: rows('topSeconds'), callers: rows('callers'),
       errors: rows('errors'), uploads: rows('uploads')[0] || {}, uploadFiles: rows('uploadFiles'), sizes: rows('sizes'), slowest: rows('slowest'),
-      containers: rows('containers'), connections: rows('connections'), metricRange: rows('metricRange'), busy: rows('busy'), flight: rows('flight')
+      containers: rows('containers'), connections: rows('connections'), metricRange: rows('metricRange'), busy: rows('busy'), flight: rows('flight'), blobCounts: rows('blobCounts'),
+      kindScope: rows('kindScope'), leftOut: rows('leftOut'), nearby: rows('nearby'), hasScope: !!t.kindScope, hasNearby: !!t.nearby
     };
     D.byKind = PL.groupBy(D.ops, function (o) { return o.Kind; });
     // Time per file: percentiles over the files themselves (PERCENTILE.INC, as in the tool's other reports) whenever every
@@ -92,6 +154,10 @@
     D.busyOf = function (kind) { return D.busy.find(function (x) { return x.Kind === kind; }) || null; };
     D.mainOp = function (kind) { return (D.byKind[kind] || []).slice().sort(function (a, b) { return n(b.Requests) - n(a.Requests); })[0] || null; };
     D.requests = n(D.overview.Requests) || 0;
+    // Average requests per second over the seconds with a request, like the peak and p95 (older analyses divided by the
+    // span from the first to the last request: one 35 ms request read as 29 per second).
+    const sa = D.sec('All');
+    if (sa && n(sa.ActiveSeconds) > 0) D.derived = Object.assign({}, D.derived, { opsPerSec: n(sa.Total) / n(sa.ActiveSeconds) });
     return D;
   }
   R.captureData = data;
@@ -149,9 +215,8 @@
     const e = { settled: !!act.settled, ops: [], logs: 0, metrics: 0, coverage: NaN, missing: [], fetchedUtc: act.fetchedUtc };
     const logsByOp = {};
     (D ? D.metricRange : []).forEach(function (r) { logsByOp[r.OperationName] = n(r.Requests) || 0; e.logs += n(r.Requests) || 0; });
-    const series = PL.metricSeries(bundle.azureMetrics).filter(function (x) { return x.metric === 'Transactions' && x.dims.apiname && !x.dims.responsetype; });
-    const byApi = {};
-    series.forEach(function (x) { x.points.forEach(function (p) { if (p.total) byApi[x.dims.apiname] = (byApi[x.dims.apiname] || 0) + p.total; }); });
+    const byApi = metricTxByApi(bundle.azureMetrics) || {};
+    Object.keys(byApi).forEach(function (k) { if (!byApi[k]) delete byApi[k]; });
     const apis = Object.keys(byApi);
     if (apis.length) {
       e.hasMetrics = true;
@@ -212,6 +277,45 @@
   };
 
   // ---------------------------------------------------------------- assessment
+  // Why the application has no request of a kind in the window (kinds = null: any request). The analysis lists every request
+  // of the window by kind with the reason it was left out (this tool, Azure's own services, the filter) and the requests the
+  // filter counts in the hour before and after the window; Azure Monitor counts every request to the account, whatever the
+  // logs hold. Analyses made before those tables fall back to Azure Monitor and the log totals.
+  function absence(bundle, D, ev, kinds) {
+    const run = bundle.run, t0 = ms(run.startUtc), t1 = ms(run.endUtc), doc = bundle.azureMetrics;
+    const has = function (k) { return !kinds || kinds.indexOf(k) >= 0; };
+    const total = function (rows, test) { return PL.sum(rows.filter(test), function (r) { return n(r.Requests) || 0; }); };
+    const ab = { tool: 0, azure: 0, filter: 0, scoped: !!(D && D.hasScope), near: !!(D && D.hasNearby), before: null, after: null, metrics: NaN, logs: 0, apis: [], fresh: false, from: NaN, to: NaN };
+    if (D) {
+      ab.tool = total(D.kindScope, function (r) { return has(r.Kind) && r.Reason === 'Tool'; });
+      ab.azure = total(D.kindScope, function (r) { return has(r.Kind) && r.Reason === 'Azure'; });
+      ab.filter = total(D.kindScope, function (r) { return has(r.Kind) && r.Reason === 'Filter'; });
+      // Captures saved before Azure's own requests were left out counted them for the application.
+      if (D.azureOnly) ab.azure += D.hasScope ? total(D.kindScope, function (r) { return has(r.Kind) && r.Reason === 'Counted'; }) : total(D.ops, function (o) { return has(o.Kind); });
+      ['Before', 'After'].forEach(function (side) {
+        const rows = D.nearby.filter(function (r) { return has(r.Kind) && r.Side === side; });
+        if (!rows.length) return;
+        const top = rows.slice().sort(function (a, b) { return n(b.Requests) - n(a.Requests); })[0];
+        ab[side === 'Before' ? 'before' : 'after'] = { requests: total(rows, function () { return true; }), first: Math.min.apply(null, rows.map(function (r) { return ms(r.First); })), last: Math.max.apply(null, rows.map(function (r) { return ms(r.Last); })), example: String(top.Example || '').trim() };
+      });
+      ab.logs = total(D.metricRange, function (r) { return has(R.capApiKind(r.OperationName)); });
+    }
+    const byApi = metricTxByApi(doc);
+    if (byApi) {
+      ab.metrics = 0;
+      Object.keys(byApi).forEach(function (api) { if (byApi[api] > 0 && has(R.capApiKind(api))) { ab.metrics += byApi[api]; ab.apis.push(opName(api) + ' ' + PL.int(byApi[api])); } });
+      ab.from = ms(doc.from); ab.to = ms(doc.to);
+      // Azure Monitor publishes each minute within about 3 minutes: read 5 minutes after the window, it holds all of it.
+      ab.fresh = ms(doc.fetchedUtc) - t1 >= 5 * 60000;
+    }
+    const close = function (x, before) { return !!x && (before ? t0 - x.last : x.first - t1) <= 5 * 60000; };
+    ab.state = ab.filter > 0 ? 'filter'
+      : close(ab.before, true) || close(ab.after, false) ? 'outside'
+      : ab.metrics > ab.logs + Math.max(2, 0.02 * ab.metrics) ? (ev.settled ? 'nolog' : 'pending')
+      : ev.settled || (ab.fresh && ab.metrics === 0) ? 'notrun' : 'pending';
+    return ab;
+  }
+
   R.captureAssess = function (bundle) {
     const run = bundle.run, D = data(bundle), plan = run.plan || {}, tgt = plan.targets || {};
     const info = R.tcInfo(run), focus = info.focus || 'mixed', app = appOf(run), App = cap(app);
@@ -221,27 +325,116 @@
     const ev = A.evidence = evidence(bundle, D);
     const winText = PL.local(run.startUtc) + ' to ' + PL.local(run.endUtc) + ' (' + PL.dur(run.durationMs) + ')';
     const acct = (run.target && run.target.accountName) || '';
-    if (!D || !(D.requests > 0)) {
+    const dv = (D && D.derived) || {}, up = (D && D.uploads) || {};
+    const t0ms = ms(run.startUtc), t1ms = ms(run.endUtc), filt = run.filter || {};
+    // When the sub-tests ran (their markers) and how many files or documents were planned, against what Azure logged.
+    const loggedCount = function (k) {
+      if (k === 'UPLOAD') return n(up.CommittedFiles) || 0;
+      if (k === 'DOWNLOAD') return dv.documentsRead !== undefined ? n(dv.documentsRead) : NaN;
+      if (k === 'DEL') return dv.blobsDeleted !== undefined ? n(dv.blobsDeleted) : NaN;
+      return NaN;
+    };
+    const withPlan = function (r) {
+      const k = r.id, t = R.TC_CAP[k], ivs = R.capIntervals(run.markers, k), p = n((run.planned || {})[k]);
+      if (ivs.length) r.lines.push(['Marked', ivs.map(function (iv) { const a = iv.s === null ? t0ms : iv.s, b = iv.e === null ? t1ms : iv.e; return PL.utc(new Date(a).toISOString()).substring(11, 19) + ' to ' + PL.utc(new Date(b).toISOString()).substring(11) + ' (' + PL.dur(b - a) + ')'; }).join('; ')]);
+      if (t.plan && p > 0) {
+        const got = loggedCount(k);
+        if (isNaN(got)) r.lines.push(['Planned', PL.int(p) + ' ' + t.plan.unit]);
+        else {
+          r.lines.push(['Planned', PL.int(p) + ' ' + t.plan.unit + ': ' + PL.int(got) + ' logged (' + PL.pct(100 * got / p, 0) + ')' + (ev.settled ? '' : ', logs still arriving')]);
+          if (ev.settled && got < p) rec('warn', t.title + ': Azure logged ' + PL.int(got) + ' of the ' + PL.int(p) + ' planned ' + t.plan.unit + '. Check that ' + app + ' finished them all inside the window and that the filter matches its requests.');
+          else if (ev.settled && got > p) rec('info', t.title + ': Azure logged ' + PL.int(got) + ' ' + t.plan.unit + ', more than the ' + PL.int(p) + ' planned: other users, retries or earlier test data may be included.');
+        }
+      }
+      return r;
+    };
+    // A sub-test without a request from the application: why, with the evidence from the logs and Azure Monitor (absence()).
+    // quiet: the verdict gives the recommendations instead (nothing from the application in the whole window).
+    const absentResult = function (k, res, quiet) {
+      const ab = absence(bundle, D, ev, SUB_KINDS[k]), t = R.TC_CAP[k], what = SUB_WHAT[k];
+      const range = isNaN(ab.from) ? '' : R.capClock(ab.from).substring(0, 5) + ' to ' + R.capClock(ab.to).substring(0, 5);
+      const ago = function (x, before) { return PL.dur(before ? t0ms - x.last : x.first - t1ms) + (before ? ' before the start' : ' after the stop'); };
+      const side = function (x, before) { return PL.int(x.requests) + ' from ' + R.capClock(x.first) + ' to ' + R.capClock(x.last) + ', ' + ago(x, before); };
+      const left = [ab.tool ? PL.int(ab.tool) + ' by this tool' : '', ab.azure ? PL.int(ab.azure) + ' by Azure itself' : ''].filter(Boolean).join(' and ');
+      const marked = R.capIntervals(run.markers, k).length > 0;
+      Object.assign(res, { seen: false, section: '', state: ab.state, absence: ab });
+      if (ab.state === 'filter') {
+        const who = (D.leftOut || []).filter(function (r) { return !SUB_KINDS[k] || SUB_KINDS[k].some(function (x) { return String(r.Kinds || '').indexOf(x) >= 0; }); }).slice(0, 3).map(function (r) { return [r.Ip, uaShort(r.UserAgent)].filter(Boolean).join(' '); });
+        Object.assign(res, { value: 'Left out by the filter', chip: { text: 'Filtered out', cls: 'r-fair' },
+          meaning: 'Azure logged ' + PL.int(ab.filter) + ' ' + what + ' on ' + acct + ' in this window, but none matched the filter (' + (filt.text || 'every caller') + ')' + (who.length ? '; they came from ' + who.join('; ') : '') + '. If ' + app + ' made them, change the filter and analyse the capture again.' });
+        res.lines.push(['In the window', PL.int(ab.filter) + ' left out by the filter']);
+        if (who.length) res.lines.push(['Callers', who.join('; ')]);
+        if (!quiet) rec('warn', t.title + ': Azure logged ' + PL.int(ab.filter) + ' ' + what + ' in the window from callers the filter leaves out' + (who.length ? ' (' + who.join('; ') + ')' : '') + '. If ' + app + ' made them, change the filter and analyse again.');
+      } else if (ab.state === 'outside') {
+        const afterFirst = ab.after && (!ab.before || ab.after.first - t1ms <= t0ms - ab.before.last), x = afterFirst ? ab.after : ab.before;
+        Object.assign(res, { value: 'Outside the window', chip: { text: 'Outside the window', cls: 'r-fair' },
+          meaning: 'No ' + what + ' from ' + app + ' inside the window, but Azure logged ' + PL.int(x.requests) + (afterFirst ? ' starting ' : ' ending ') + ago(x, !afterFirst) + ', from ' + x.example + ': the test ran, but outside the capture window.' });
+        if (ab.before) res.lines.push(['Before the start', side(ab.before, true)]);
+        if (ab.after) res.lines.push(['After the stop', side(ab.after, false)]);
+        if (!quiet) rec('warn', t.title + ': ' + app + '\'s ' + what + ' were logged outside the window. Analyse that period with "Capture a past window", or keep the capture running until ' + app + ' has finished, background work included.');
+      } else if (ab.state === 'nolog') {
+        Object.assign(res, { value: 'Not in the logs', chip: { text: 'Logs incomplete', cls: 'r-poor' },
+          meaning: 'Azure Monitor counted ' + PL.int(ab.metrics) + ' ' + what + ' on ' + acct + ' from ' + range + ' (' + ab.apis.slice(0, 4).join(', ') + '), but the request logs hold only ' + PL.int(ab.logs) + ': the requests happened, but their log records are missing, so the tool cannot tell who made them or measure them.' });
+        res.lines.push(['Azure Monitor', PL.int(ab.metrics) + ', ' + range], ['Request logs', PL.int(ab.logs) + ', every caller']);
+        if (!quiet) rec('bad', t.title + ': Azure Monitor counted ' + what + ' that are not in the request logs. Check the diagnostic setting of the blob service: StorageRead, StorageWrite and StorageDelete must go to this workspace.');
+      } else if (ab.state === 'pending') {
+        Object.assign(res, { value: 'Not seen yet', chip: { text: 'Not seen yet', cls: 'r-na' },
+          meaning: 'Azure has not logged any ' + what + ' from ' + app + ' in this window yet' + (ab.metrics > ab.logs ? ', but Azure Monitor already counted ' + PL.int(ab.metrics) + ' on the account: their log records are probably still arriving' : '') + '. The tool reads the logs again automatically until they have settled, 20 minutes after the window.' });
+      } else {
+        const why = [ab.scoped || left ? (left ? 'the only ' + what + ' in the window were ' + left + ', which never count as ' + app : 'the request logs hold none in the window from any caller') : 'the request logs hold none from ' + app + ' in the window'];
+        if (!isNaN(ab.metrics)) why.push(ab.metrics === 0 ? 'Azure Monitor, which counts every request to the account whatever the logs hold, counted none from ' + range : 'Azure Monitor counted ' + PL.int(ab.metrics) + ' from ' + range + ' (every caller, this tool and Azure included) and the logs hold all of them');
+        if (ab.near) why.push(ab.before || ab.after ? 'the nearest ' + what + ' the filter counts came ' + [ab.before ? ago(ab.before, true) : '', ab.after ? ago(ab.after, false) : ''].filter(Boolean).join(' and ') + ', from ' + (ab.after || ab.before).example : 'none came in the hour before or after it either');
+        Object.assign(res, { value: 'Not carried out', chip: { text: 'Not carried out', cls: 'r-na' },
+          meaning: 'No ' + what + ' from ' + app + ' reached ' + acct + ' while the capture ran: ' + why.join('; ') + '.' + (marked ? ' Its Start was pressed, so ' + app + ' may be using another storage account: check the account it is configured for.' : '') });
+        res.lines.push(['In the window', 'none from ' + app + (left ? ' (' + left + ')' : ab.scoped ? ' or any other caller' : '')]);
+        if (!isNaN(ab.metrics)) res.lines.push(['Azure Monitor', (ab.metrics === 0 ? 'none' : PL.int(ab.metrics) + ', all in the logs') + ', ' + range]);
+        if (ab.near) res.lines.push(['Hour before and after', ab.before || ab.after ? [ab.before ? side(ab.before, true) : '', ab.after ? side(ab.after, false) : ''].filter(Boolean).join('; ') : 'none']);
+        if (!quiet) rec('warn', 'The sub-test "' + t.title + '" was ticked but not carried out in this window: no ' + what + ' from ' + app + ' reached the account' + (ab.metrics === 0 ? ' (Azure Monitor counted none)' : '') + '. Run it while a capture runs, or untick it.' + (marked ? ' Its Start was pressed: check that ' + app + ' uses ' + acct + '.' : ''));
+      }
+      return res;
+    };
+    // Older analyses counted Azure's own services as the application's requests.
+    if (D && D.requests > 0 && (D.callers || []).length && D.callers.every(function (c) { return R.isAzureSvc(c.UserAgent); })) D.azureOnly = true;
+    if (!D || !(D.requests > 0) || D.azureOnly) {
       const waiting = !act;
-      const missing = act && act.tableMissing;
-      A.verdict = {
-        tone: 'warn', label: waiting ? 'Waiting for Azure' : missing ? 'No request logs' : 'No matching requests',
-        title: waiting ? 'Waiting for the Azure request logs' : missing ? 'The workspace has no blob request logs' : 'No requests matched in this window',
-        text: waiting ? 'The window ' + winText + ' is saved. Azure Storage writes its request logs to Log Analytics a few minutes after each request (usually 2 to 15 minutes); the tool reads them and analyses the window automatically while it is open.'
-          : missing ? 'The Log Analytics workspace has no StorageBlobLogs table, so no blob request logs have ever arrived there. A diagnostic setting on the blob service of ' + acct + ' must send StorageRead, StorageWrite and StorageDelete to this workspace.'
-          : 'Azure Storage logged ' + PL.int(n(D && D.scope.All) || 0) + ' request(s) on ' + acct + ' in the window ' + winText + ', but none matched the capture filter (' + ((run.filter && run.filter.text) || 'every caller') + ').'
-      };
-      if (waiting) rec('info', 'Keep the tool open: the analysis runs about 3, 7, 13 and 21 minutes after the end of the window. Use "Analyse now" to read the logs at any time.');
-      else if (missing) rec('bad', 'Ask your Azure team to send the blob logs of ' + acct + ' to Log Analytics (Azure monitoring set-up, step 4), then repeat the test: requests made before that are not logged.');
-      else {
-        rec('warn', 'Check the filter: the caller IP address of the application server as Azure sees it (a private address with a private endpoint, otherwise the public or NAT address), the user agent text, and the container.');
-        rec('info', 'Check the window: it is in UTC ' + PL.utc(run.startUtc) + ' to ' + PL.utc(run.endUtc) + '. Use "Find activity" on the capture page to see when the account was busy.');
-        if (!ev.settled) rec('info', 'The logs may still be arriving: analyse again 15 to 20 minutes after the end of the window.');
+      if (waiting || act.tableMissing || !D) {
+        A.verdict = {
+          tone: 'warn', label: waiting ? 'Waiting for Azure' : 'No request logs',
+          title: waiting ? 'Waiting for the Azure request logs' : 'The workspace has no blob request logs',
+          text: waiting ? 'The window ' + winText + ' is saved. Azure Storage writes its request logs to Log Analytics a few minutes after each request (usually 2 to 15 minutes); the tool reads them and analyses the window automatically while it is open.'
+            : 'The Log Analytics workspace has no StorageBlobLogs table, so no blob request logs have ever arrived there. A diagnostic setting on the blob service of ' + acct + ' must send StorageRead, StorageWrite and StorageDelete to this workspace.'
+        };
+        if (waiting) rec('info', 'Keep the tool open: the analysis runs about 3, 7, 13 and 21 minutes after the end of the window. Use "Analyse now" to read the logs at any time.');
+        else rec('bad', 'Ask your Azure team to send the blob logs of ' + acct + ' to Log Analytics (Azure monitoring set-up, step 4), then repeat the test: requests made before that are not logged.');
+        return A;
+      }
+      A.noActivity = true;
+      A.subResults = A.subTests.map(function (k) { const t = R.TC_CAP[k]; return withPlan(absentResult(k, { id: k, title: t.title, icon: t.icon, lines: [] }, true)); });
+      const any = function (s) { return A.subResults.some(function (r) { return r.state === s; }); };
+      const sc = D.scope || {}, all = n(sc.All) || 0, toolN = n(sc.Tool) || 0, azN = D.azureOnly ? D.requests : n(sc.Azure) || 0, otherN = Math.max(0, all - toolN - azN);
+      const azNames = D.azureOnly ? Array.from(new Set(D.callers.map(function (c) { return R.azureSvcName(c.UserAgent); }))).join(' and ') : '';
+      const seenText = all ? 'The only request' + (all === 1 ? '' : 's') + ' Azure logged on ' + acct + ' in the window ' + (all === 1 ? 'was' : 'were') + ' ' + [toolN ? PL.int(toolN) + ' by this tool' : '', azN ? PL.int(azN) + ' by Azure itself' + (azNames ? ' (its ' + azNames + ')' : '') : '', otherN ? PL.int(otherN) + ' by callers the filter leaves out' : ''].filter(Boolean).join(', ') + '.' : 'Azure logged no request at all on ' + acct + ' in the window.';
+      const data3 = absence(bundle, D, ev, ['Upload', 'Download', 'Delete']);
+      const marks = (run.markers || []).length;
+      let v;
+      if (any('filter')) v = { label: 'Filtered out', title: App + '\'s requests may be left out by the filter', text: 'Azure Storage logged requests on ' + acct + ' in the window ' + winText + ' that the filter (' + (filt.text || 'every caller') + ') leaves out, and none that it counts. "Results by sub-test" names the callers.' };
+      else if (any('outside')) v = { label: 'Outside the window', title: 'The test ran outside the capture window', text: 'Azure Storage logged no request from ' + app + ' on ' + acct + ' in the window ' + winText + ', but it did shortly before the start or after the stop: the window did not cover the test. "Results by sub-test" gives the times.' };
+      else if (any('nolog')) v = { label: 'Logs incomplete', title: 'Requests are missing from the request logs', text: 'Azure Monitor counted requests on ' + acct + ' around the window ' + winText + ' that the request logs do not hold, so the tool cannot tell whether ' + app + ' made them. ' + seenText };
+      else if (any('pending')) v = { label: 'Waiting for Azure', title: 'Nothing from ' + app + ' logged yet', text: 'Azure Storage has logged no request from ' + app + ' on ' + acct + ' in the window ' + winText + ' so far. ' + seenText + ' The tool reads the logs again automatically until they have settled, 20 minutes after the window.' };
+      else v = { label: 'Not carried out', title: 'No test was carried out in this window', text: 'Azure Storage logged no request from ' + app + ' on ' + acct + ' in the window ' + winText + '. ' + seenText + (data3.metrics === 0 ? ' Azure Monitor, which counts every request to the account, counted no upload, download or delete either.' : '') + ' None of the ' + PL.int(A.subTests.length) + ' ticked sub-test' + (A.subTests.length === 1 ? ' was' : 's was') + ' carried out while the capture ran' + (marks ? '' : ', and none was started with its Start button') + '. In an app-driven test ' + app + ' does the work; this tool only reads what Azure records and never uploads, downloads or deletes anything itself.' };
+      A.verdict = Object.assign({ tone: 'warn' }, v);
+      if (any('filter')) rec('warn', 'Check the filter: the caller IP address of the application server as Azure sees it (a private address with a private endpoint, otherwise the public or NAT address), the user agent text, and the container; then analyse the capture again.');
+      if (any('outside')) rec('warn', 'Analyse the period of the test with "Capture a past window" (the sub-test cards give the times), or start the capture before the test and press Stop only after ' + app + ' has finished, background work included.');
+      if (any('nolog')) rec('bad', 'Check the diagnostic setting of the blob service of ' + acct + ': StorageRead, StorageWrite and StorageDelete must go to this workspace.');
+      if (any('pending')) rec('info', 'Keep the tool open: the analysis runs about 3, 7, 13 and 21 minutes after the end of the window.');
+      if (any('notrun')) {
+        rec('warn', 'Run the tests in ' + app + ' while a capture runs: press Start on the sub-test, do it in ' + app + ', press Finish, and wait until the live view shows its requests (about 1 to 2 minutes later) before pressing Stop.');
+        if (marks) rec('warn', 'Sub-tests were started, but no request from ' + app + ' reached ' + acct + ': check that ' + app + ' uses this storage account.');
+        rec('info', 'Use "Find activity" on the capture page to see when the account was busy, and who called it.');
       }
       return A;
     }
-    const dv = D.derived || {}, tot = kindTotals(D), errs = A.errors = errorSummary(D), pc = A.pace = pace(D);
-    const up = D.uploads || {};
+    const tot = kindTotals(D), errs = A.errors = errorSummary(D), pc = A.pace = pace(D);
     const pushTarget = function (name, target, actual, met) { A.targets.push({ name: name, target: target, actual: actual, met: met }); };
 
     const rateCard = function (k, label, word, target) {
@@ -377,9 +570,11 @@
     if (dv.peakOpsPerSec) A.points.push(['info', 'At its busiest ' + app + ' made ' + PL.int(dv.peakOpsPerSec) + ' requests in one second, with up to ' + flight(dv.peakInFlight || 0) + ' running at the same time.']);
     if (errs.total) A.points.push([rel === 'poor' ? 'bad' : errs.throttled ? 'warn' : 'info', PL.int(errs.total) + ' request(s) did not succeed (section "Errors and throttling").' + (errs.client && !errs.server && !errs.auth && !errs.throttled ? ' They are client-side statuses such as 404 Not Found, which applications often cause on purpose (for example checking whether a document exists).' : '')]);
     else A.points.push(['ok', 'No failed or throttled requests.']);
-    const others = (n(D.scope.All) || 0) - (n(D.scope.Tool) || 0) - D.requests;
+    const azN = n(D.scope.Azure) || 0;
+    const others = (n(D.scope.All) || 0) - (n(D.scope.Tool) || 0) - (filt.excludeAzure ? azN : 0) - D.requests;
     if (run.filter && !(run.filter.ips || []).length && !run.filter.userAgent && !run.filter.identity && (D.callers || []).length > 1) A.points.push(['warn', 'Every caller of the account was counted (' + PL.int(D.callers.length) + ' distinct callers), so the figures may include other applications or people. Filter on the application server\'s IP address or identity for its requests only.']);
     else if (others > 0) A.points.push(['info', PL.int(others) + ' other request(s) on the account in the same window came from other callers and are not counted.']);
+    if (azN > 0 && filt.excludeAzure) A.points.push(['info', PL.int(azN) + ' request(s) by Azure itself (its storage resource provider reading the account settings, or Microsoft Defender for Cloud checking the account) are not counted: they are not the application\'s.']);
     if (ev.hasMetrics) A.points.push([ev.missing.length ? 'warn' : 'ok', ev.missing.length ? 'Azure Monitor counted more ' + ev.missing.join(', ') + ' requests than the logs hold, so part of the activity may be missing from the logs.' : 'The logs agree with Azure Monitor: they hold ' + PL.pct(100 * ev.coverage, 0) + ' of the transactions Azure Monitor counted on the account in the same minutes.']);
 
     // ---- one result per ticked sub-test
@@ -392,15 +587,12 @@
     const typical = function (o) { return o ? PL.ms(n(o.E2E50)) + ' typical \u00b7 p95 ' + PL.ms(n(o.E2E95)) : '-'; };
     const subResult = function (k) {
       const t = R.TC_CAP[k], res = { id: k, title: t.title, icon: t.icon, seen: true, lines: [], section: 'Operations' };
-      const unseen = function (what) {
-        rec('warn', 'The sub-test "' + t.title + '" was ticked, but Azure logged no ' + what + ' from ' + app + ' in this window: check the window and the filter, or untick it.');
-        return Object.assign(res, { seen: false, value: 'Not seen', chip: { text: 'Not seen', cls: 'r-na' }, meaning: 'Azure logged no ' + what + ' from ' + app + ' in this window.', section: '' });
-      };
+      const unseen = function () { return absentResult(k, res); };
       const rated = function (target, ratio, whyTarget, whyNone) { return target ? { rating: X.rateRatio(ratio), why: whyTarget } : { chip: measured, why: whyNone }; };
       const lines = function (rows) { return rows.filter(function (r) { return r && r[1] !== undefined && r[1] !== null && r[1] !== ''; }); };
       if (k === 'UPLOAD') {
         const r = dv.upload, q = rateOf(dv, 'upload'), T = tot.Upload || {};
-        if (!q) return unseen('uploads');
+        if (!q) return unseen();
         return Object.assign(res, rated(tgt.uploadMiBps, q.mibps / tgt.uploadMiBps, PL.pct(100 * q.mibps / tgt.uploadMiBps, 0) + ' of the ' + PL.mibps(tgt.uploadMiBps) + ' upload target.', 'No upload target in Settings.'), {
           value: PL.mibps(q.mibps), sub: PL.mbps(PL.toMbps(q.mibps)) + (q.docs ? ' for documents of 64 KiB or more' : ' while uploads were running'), section: 'Uploads (writes into Azure)',
           lines: lines([['Files', n(up.Files) > 0 ? PL.int(n(up.CommittedFiles)) + ' committed, ' + PL.bytes(r.bytes) + (n(up.MultiPart) ? ' (' + PL.int(n(up.MultiPart)) + ' in several parts)' : '') : PL.bytes(r.bytes)],
@@ -411,7 +603,7 @@
       }
       if (k === 'DOWNLOAD') {
         const r = dv.download, q = rateOf(dv, 'download'), T = tot.Download || {};
-        if (!q) return unseen('downloads');
+        if (!q) return unseen();
         const docs = sizeSum('Download', function (b) { return b >= 2; }), small = sizeSum('Download', function (b) { return b === 1; }), pk = peakRate(D, 'BytesOut', act);
         return Object.assign(res, rated(tgt.downloadMiBps, q.mibps / tgt.downloadMiBps, PL.pct(100 * q.mibps / tgt.downloadMiBps, 0) + ' of the ' + PL.mibps(tgt.downloadMiBps) + ' download target.', 'No download target in Settings.'), {
           value: PL.mibps(q.mibps), sub: PL.mbps(PL.toMbps(q.mibps)) + (q.docs ? ' for documents of 64 KiB or more' : ' while downloads were running'), section: 'Downloads (reads out of Azure)',
@@ -424,7 +616,7 @@
         });
       }
       if (k === 'CONCUR') {
-        if (!(dv.peakInFlight > 0)) return unseen('requests');
+        if (!(dv.peakInFlight > 0)) return unseen();
         const thr = n(dv.throttled) || 0;
         return Object.assign(res, thr ? { rating: 'fair', why: PL.int(thr) + ' request(s) were throttled.' } : { chip: { text: 'Concurrency', cls: 'r-info' }, why: 'What the application ran in parallel; no request was throttled.' }, {
           value: flight(dv.peakInFlight) + ' at once', sub: 'peak requests in flight (busiest ' + PL.int(dv.sliceMs || 250) + ' ms)', section: 'Requests per second and concurrency',
@@ -437,7 +629,7 @@
         });
       }
       if (k === 'IOPS') {
-        if (!(dv.peakOpsPerSec > 0)) return unseen('requests');
+        if (!(dv.peakOpsPerSec > 0)) return unseen();
         const top = (D.topSeconds || [])[0];
         const smallN = sizeSum('Download', function (b) { return b === 1; }).requests + sizeSum('Upload', function (b) { return b === 1; }).requests + ['Lookup', 'Change', 'Delete'].reduce(function (s, kk) { return s + ((tot[kk] || {}).requests || 0); }, 0);
         return Object.assign(res, { chip: { text: 'Demand', cls: 'r-info' }, why: 'What the application asked for, not a limit of the storage account.' }, {
@@ -450,7 +642,7 @@
       }
       if (k === 'LAT') {
         const p50 = n(D.overview.E2E50), p95 = n(D.overview.E2E95);
-        if (isNaN(p50)) return unseen('requests');
+        if (isNaN(p50)) return unseen();
         const byOp = (D.ops || []).slice().sort(function (a, b) { return n(b.Requests) - n(a.Requests); }).slice(0, 3).map(function (o) { return opName(o.OperationName) + ' ' + PL.ms(n(o.E2E50)); }).join(', ');
         return Object.assign(res, rated(tgt.latencyP95Ms, tgt.latencyP95Ms / p95, 'p95 ' + PL.ms(p95) + ' against the ' + PL.ms(tgt.latencyP95Ms) + ' target.', 'No response-time target in Settings.'), {
           value: PL.ms(p50) + ' typical', sub: 'p95 ' + PL.ms(p95) + ' \u00b7 p99 ' + PL.ms(n(D.overview.E2E99)) + ' (all requests)',
@@ -461,7 +653,7 @@
       }
       if (k === 'META') {
         const T = tot.Lookup, o = D.mainOp('Lookup');
-        if (!T || !T.requests || !o) return unseen('listing, search or property requests');
+        if (!T || !T.requests || !o) return unseen();
         return Object.assign(res, { chip: measured, why: 'Listings, searches and property reads, timed by Azure Storage.' }, {
           value: PL.ms(n(o.E2E50)) + ' typical', sub: 'p95 ' + PL.ms(n(o.E2E95)) + ' (' + opName(o.OperationName) + ')',
           lines: lines([['Requests', PL.int(T.requests) + ' (' + opsText('Lookup') + ')'], ['Azure Storage processing', PL.ms(n(o.Srv50)) + ' typical'], ['Failed', PL.int(T.failed || 0)]]),
@@ -470,16 +662,16 @@
       }
       if (k === 'DEL') {
         const T = tot.Delete, o = D.mainOp('Delete');
-        if (!T || !T.requests || !o) return unseen('deletes');
+        if (!T || !T.requests || !o) return unseen();
         return Object.assign(res, { chip: measured, why: 'Deletes, timed by Azure Storage.' }, {
           value: PL.int(T.requests) + ' delete' + (T.requests === 1 ? '' : 's'), sub: typical(o),
           lines: lines([['Requests', opsText('Delete')], ['Azure Storage processing', PL.ms(n(o.Srv50)) + ' typical'], ['Failed', PL.int(T.failed || 0)]]),
           meaning: App + ' deleted ' + PL.int(T.requests - (T.failed || 0)) + ' blob' + (T.requests - (T.failed || 0) === 1 ? '' : 's') + '; a typical delete took ' + PL.ms(n(o.E2E50)) + '.'
         });
       }
-      return unseen('requests');
+      return unseen();
     };
-    A.subResults = A.subTests.map(subResult);
+    A.subResults = A.subTests.map(function (k) { return withPlan(subResult(k)); });
 
     // ---- recommendations
     if (!ev.settled) rec('info', 'Analyse again 15 to 20 minutes after the end of the window (the tool does it automatically while it is open), so that late log records are included.');
@@ -543,7 +735,7 @@
     root.appendChild(doc);
     doc.appendChild(X.cover({
       customer: run.customer, eyebrow: (app ? app + ' activity' : 'Application activity') + ' on Azure Blob Storage \u00b7 ' + info.title,
-      title: run.name || info.title, subtitle: info.text + ' Every figure comes from what Azure recorded for the window; the tool sent no requests to the storage account.',
+      title: run.name || info.title, subtitle: info.text + ' Every figure comes from what Azure recorded for the window; the capture itself sent no requests to the storage account.',
       generated: ctx.generatedUtc,
       meta: [['Capture ID', run.runId], ['Window (local)', PL.local(run.startUtc) + ' \u2192 ' + PL.local(run.endUtc)], ['Window (UTC)', PL.utc(run.startUtc) + ' \u2192 ' + PL.utc(run.endUtc)],
         ['Duration', PL.dur(run.durationMs) + (run.window && run.window.source === 'live' ? ' (live capture)' : ' (time window)')], ['Storage account', (run.target && run.target.accountName) || '-'], ['Requests counted', f.text || 'Every caller']]
@@ -553,8 +745,9 @@
     doc.appendChild(R.summaryBlock(A));
     if (ctx.azureActions) doc.appendChild(ctx.azureActions('activity'));
 
-    if (!D || !(D.requests > 0)) {
-      const s = section('1', 'Window and filter', 'What this capture covers. The analysis appears here once Azure has published the request logs.');
+    if (!D || !(D.requests > 0) || A.noActivity) {
+      if (A.subResults.length) doc.appendChild(subTestSection(A));
+      const s = section('1', 'Window and filter', A.noActivity ? 'What this capture covers.' : 'What this capture covers. The analysis appears here once Azure has published the request logs.');
       s.appendChild(card('Capture', kv(captureKv(run, act))));
       doc.appendChild(s);
       doc.appendChild(X.azureSection('2', bundle, d, ctx));
@@ -780,17 +973,18 @@
 
     // 8. Callers
     const s8 = section('8', 'Callers and what was counted', 'Who made the requests, as Azure Storage saw them: caller IP address, identity, authentication and user agent. Use these to filter a capture to the application\'s own requests.');
-    const all = n(D.scope.All) || 0, toolN = n(D.scope.Tool) || 0;
+    const all = n(D.scope.All) || 0, toolN = n(D.scope.Tool) || 0, azN = n(D.scope.Azure) || 0;
     s8.appendChild(balance(h('div', { class: 'rpt-kpis' },
       kpi('All requests in the window', PL.int(all), 'every caller of ' + ((run.target && run.target.accountName) || 'the account')),
       kpi('Counted for this capture', PL.int(D.requests), f.text || '', 'accent'),
       kpi('This tool\'s own requests', PL.int(toolN), f.excludeTool === false ? 'counted' : 'left out'),
-      kpi('Other callers left out', PL.int(Math.max(0, all - D.requests - (f.excludeTool === false ? 0 : toolN))), 'did not match the filter')), 4));
+      D.scope.Azure !== undefined ? kpi('Azure\'s own requests', PL.int(azN), (f.excludeAzure ? 'left out' : 'counted') + ': the storage resource provider and Microsoft Defender for Cloud') : null,
+      kpi('Other callers left out', PL.int(Math.max(0, all - D.requests - (f.excludeTool === false ? 0 : toolN) - (f.excludeAzure ? azN : 0))), 'did not match the filter')), 4));
     s8.appendChild(card('Callers', table([
       { label: 'Caller IP', value: function (c) { return c.Ip; }, cls: 'mono' },
       { label: 'Authentication', value: function (c) { return c.AuthenticationType; } },
       { label: 'Identity', value: function (c) { return c.Upn || (c.ObjectId ? 'object ' + c.ObjectId : '') + (c.AppId ? (c.ObjectId ? ' \u00b7 ' : '') + 'app ' + c.AppId : ''); }, cls: 'small wrap' },
-      { label: 'User agent', value: function (c) { return c.UserAgent; }, cls: 'small wrap' },
+      { label: 'User agent', value: function (c) { return c.UserAgent + (R.isAzureSvc(c.UserAgent) ? ' (Azure itself: ' + R.azureSvcName(c.UserAgent) + ')' : ''); }, cls: 'small wrap' },
       { label: 'Requests', value: function (c) { return PL.int(n(c.Requests)); }, sort: function (c) { return n(c.Requests); }, num: true },
       { label: 'Data in', value: function (c) { return PL.bytes(n(c.BytesIn)); }, num: true },
       { label: 'Data out', value: function (c) { return PL.bytes(n(c.BytesOut)); }, num: true },
@@ -869,8 +1063,9 @@
 
   // One card per ticked sub-test, the overview for decision makers; each names the section that holds the detail.
   function subTestSection(A) {
-    const count = A.subResults.length;
-    const sec = section('', 'Results by sub-test', count === 1 ? 'The sub-test ticked for this capture, measured from the requests Azure logged in the window.' : 'The ' + count + ' sub-tests ticked for this capture, each measured from the requests Azure logged in the window. Every card names the section with the detail behind it.');
+    const count = A.subResults.length, unseen = A.subResults.filter(function (r) { return !r.seen; }).length;
+    const sec = section('', 'Results by sub-test', (count === 1 ? 'The sub-test ticked for this capture, measured from the requests Azure logged in the window.' : 'The ' + count + ' sub-tests ticked for this capture, each measured from the requests Azure logged in the window. Every card names the section with the detail behind it.')
+      + (unseen ? ' A sub-test without requests from the application says why, with the evidence: not carried out, left out by the filter, outside the window, or missing from the logs.' : ''));
     const grid = h('div', { class: 'rpt-subtests' });
     A.subResults.forEach(function (r) {
       grid.appendChild(h('div', { class: 'rpt-subtest' + (r.seen ? '' : ' unseen') },
@@ -887,27 +1082,37 @@
   }
 
   function captureKv(run, act) {
-    const w = run.window || {};
+    const w = run.window || {}, tc = w.toolCalls, pl = run.planned || {};
+    const planned = Object.keys(pl).filter(function (k) { return R.TC_CAP[k] && R.TC_CAP[k].plan && pl[k] > 0; }).map(function (k) { return R.TC_CAP[k].title + ': ' + PL.int(pl[k]) + ' ' + R.TC_CAP[k].plan.unit; }).join(' \u00b7 ');
     return [
       ['Window (UTC)', PL.utc(run.startUtc, true) + ' \u2192 ' + PL.utc(run.endUtc, true) + ' (' + PL.dur(run.durationMs) + ')'],
       ['Defined by', w.source === 'live' ? 'live capture: started and stopped in the tool' + (w.clock ? '; ' + w.clock : '') : 'a time window entered in the tool'],
       ['Requests counted', (run.filter && run.filter.text) || 'every caller'],
       ['Sub-tests', R.capSubTests(run).map(function (k) { return R.TC_CAP[k].title; }).join(', ')],
+      planned ? ['Planned', planned] : null,
+      tc ? ['This tool during the window', toolCallsText(tc)] : null,
       ['Storage account', (run.target && run.target.accountName) || '-'],
       ['Log Analytics workspace', act.workspaceId || (run.azure && run.azure.workspaceId) || 'from the Azure monitoring set-up'],
       ['Application', run.application], ['Operator', run.operator], ['Location', run.clientLocation], ['Notes', run.notes]
-    ];
+    ].filter(Boolean);
   }
+  // "0 requests to Azure Storage; read Azure Monitor 6 times and the request logs 6 times": the tool's own calls.
+  function toolCallsText(tc) {
+    const k = function (x) { return n(tc[x]) || 0; };
+    const reads = [k('monitor') ? 'Azure Monitor ' + PL.int(k('monitor')) + ' time' + (k('monitor') === 1 ? '' : 's') : '', k('logs') ? 'the request logs ' + PL.int(k('logs')) + ' time' + (k('logs') === 1 ? '' : 's') : '', k('arm') ? 'Azure Resource Manager ' + PL.int(k('arm')) + ' time' + (k('arm') === 1 ? '' : 's') : ''].filter(Boolean);
+    return PL.int(k('storage')) + ' request' + (k('storage') === 1 ? '' : 's') + ' to Azure Storage' + (reads.length ? '; read ' + reads.join(', ') : '') + (k('clock') ? '; checked the clock against UTC (SNTP)' : '');
+  }
+  R.captureToolCalls = toolCallsText;
 
   function methodSection(bundle, A, ctx) {
-    const run = bundle.run, act = bundle.azureActivity || {}, e = run.environment || {};
+    const run = bundle.run, act = bundle.azureActivity || {}, e = run.environment || {}, tcw = (run.window || {}).toolCalls;
     const sec = section('', 'Method and evidence', 'How every number in this report was produced, and how to check it.');
     const verify = bundle.verified === true ? badge('verified', 'ok') : bundle.verified === false ? badge('MISMATCH', 'bad') : badge('fingerprint', 'info');
     sec.appendChild(h('div', { class: 'rpt-grid2' },
       card('Capture', kv(captureKv(run, act))),
       card('Method', kv([
         ['Source', 'StorageBlobLogs in Log Analytics (one record per request, written by Azure Storage), aggregated by the Log Analytics query below' + (act.fetchedUtc ? ', read ' + PL.utc(act.fetchedUtc) : '') + '; Azure Monitor metrics for the same minutes.'],
-        ['The tool', 'Sent no requests to the storage account. It read Azure Resource Manager, Azure Monitor and Log Analytics with the signed-in identity, from ' + (e.computerName || 'the analysis computer') + '; where it runs does not change the figures.'],
+        ['The tool', (n(tcw && tcw.storage) > 0 ? 'Its own tests sent ' + PL.int(n(tcw.storage)) + ' request(s) to Azure Storage during the window; they carry its ID and ' + ((run.filter || {}).excludeTool === false ? 'are counted here' : 'are left out of every figure') : 'Sent no requests to the storage account' + (tcw ? ' (its own count for the window: ' + toolCallsText(tcw) + ')' : '')) + '. It read Azure Resource Manager, Azure Monitor and Log Analytics with the signed-in identity, from ' + (e.computerName || 'the analysis computer') + '; where it runs does not change the figures.'],
         ['Throughput', 'Bytes of the requests divided by the busy time: the time in which requests of that kind were running, counted per ' + PL.int((act.derived && act.derived.sliceMs) || 250) + ' ms slice (each request for the part of the slice it ran, at most the whole slice). Upload and download rates count documents (successful transfers of 64 KiB or more) over the time they were running, so small requests in the same window do not dilute them; the rate of every request is shown next to it. Peak = best 5-second average.'],
         ['Time per file', 'From the start of the first upload request of a blob (TimeGenerated minus DurationMs) to its commit (Put Blob or Put Block List).'],
         ['Percentiles', 'Request times: computed by Log Analytics (Kusto percentile(), an estimate accurate to about 1% on large sets). Time per file: computed over the uploaded files with linear interpolation (Excel PERCENTILE.INC), as in the tool\'s other reports.'],

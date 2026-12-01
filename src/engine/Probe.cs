@@ -230,8 +230,10 @@ namespace BlobPerfLab
         {
             var r = new ProbeResult();
             r.startUtc = Clock.Iso(Clock.UtcNowPrecise());
+            var sw = Stopwatch.StartNew();
             try { NtpProbe(r, CancellationToken.None).GetAwaiter().GetResult(); }
             catch (Exception ex) { r.ntpError = BlobRest.Flatten(ex); }
+            Outbound.TimeCheck(r.ntpServer ?? "time.windows.com", sw.Elapsed.TotalMilliseconds, r.ntpDelayMs >= 0 && r.ntpError == null);
             if (r.ntpDelayMs >= 0)
             {
                 r.clockSource = "ntp";

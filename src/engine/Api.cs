@@ -33,7 +33,7 @@ namespace BlobPerfLab
 
     public sealed partial class Engine
     {
-        public const string Version = "1.2.0";
+        public const string Version = "1.3.0";
         public const string ToolName = "Azure Storage Performance Analyzer";
         public static Engine Current;
 
@@ -993,11 +993,18 @@ namespace BlobPerfLab
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             req.Headers.TryAddWithoutValidation("User-Agent", BlobRest.UserAgent);
             if (jsonBody != null) req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
-            using (var resp = await Arm.SendAsync(req).ConfigureAwait(false))
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int status = 0;
+            try
             {
-                string text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                return new KeyValuePair<int, string>((int)resp.StatusCode, text);
+                using (var resp = await Arm.SendAsync(req).ConfigureAwait(false))
+                {
+                    status = (int)resp.StatusCode;
+                    string text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    return new KeyValuePair<int, string>(status, text);
+                }
             }
+            finally { Outbound.Azure(method.Method, url, status, sw.Elapsed.TotalMilliseconds); }
         }
 
         static string Esc(string s) { return Uri.EscapeDataString(s); }

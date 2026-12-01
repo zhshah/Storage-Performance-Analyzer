@@ -888,7 +888,11 @@
     ['callers', 'activity-callers.csv', 'Who made the matching requests: caller IP, authentication type, identity (object ID, application ID, user principal name) and user agent, with requests, failures, bytes, first and last time and the operations used.'],
     ['containers', 'activity-containers.csv', 'Requests, bytes and distinct blobs per container and top-level folder.'],
     ['connections', 'activity-connections.csv', 'Requests by TLS version, authentication type, protocol and traffic classification.'],
-    ['scope', 'activity-scope.csv', 'Everything Azure Storage logged on the account in the window before the filter: all requests, the tool\'s own requests, first and last record and the latest ingestion time.']
+    ['scope', 'activity-scope.csv', 'Everything Azure Storage logged on the account in the window before the filter: all requests, the tool\'s own requests, Azure\'s own requests (Azure: the storage resource provider, user agent SRP/..., and Microsoft Defender for Cloud), first and last record and the latest ingestion time.'],
+    ['blobCounts', 'activity-distinct-blobs.csv', 'Distinct blobs per kind: Download = documents read with at least one successful read of 64 KiB or more, Delete = blobs deleted. The report compares them with the numbers the testers planned.'],
+    ['kindScope', 'activity-window-by-reason.csv', 'Every request Azure Storage logged on the account in the window, by kind and Reason: Counted = matched the filter (the application), Tool = this tool\'s own, Azure = Azure\'s own services, Filter = another caller the filter leaves out. A sub-test without Counted requests of its kind was not carried out in the window, or its requests were left out.'],
+    ['leftOut', 'activity-left-out-callers.csv', 'The callers the filter left out in the window (not this tool, not Azure\'s own services): IP, authentication, user agent, requests, last request and kinds.'],
+    ['nearby', 'activity-around-window.csv', 'Requests the filter counts (not this tool, not Azure\'s own services) in the hour before (Side = Before) and after (Side = After) the window, by kind, with the first and last time and an example caller: a test that ran before Start or after Stop shows here.']
   ];
   DICT['activity-operations.csv'] = [['Kind', 'Upload (Put Blob, Put Block, Put Block List, Append Block, Put Page, copies), Download (Get Blob, Query Blob Contents), Delete (StorageDelete category), Change (other writes such as metadata, tier or lease), Lookup (listing and properties)'],
     ['E2E50, E2E95, E2E99, E2EAvg, E2EMax', 'DurationMs: the end-to-end time of each request at the storage front end, from its first to its last byte, including the transfer to or from the caller'],
@@ -928,7 +932,8 @@
   function capFilterRows(f) {
     f = f || {};
     return [['Requests counted', f.text || 'every caller of the account'], ['Caller IP addresses', (f.ips || []).join(', ')], ['User agent contains', f.userAgent], ['Identity', f.identity], ['Authentication', f.authType],
-      ['Container', f.container], ['Blob path starts with', f.prefix], ['This tool\'s own requests', f.excludeTool === false ? 'counted' : 'left out (client request ID plab-... or the tool\'s user agent)']];
+      ['Container', f.container], ['Blob path starts with', f.prefix], ['This tool\'s own requests', f.excludeTool === false ? 'counted' : 'left out (client request ID plab-... or the tool\'s user agent)'],
+      ['Azure\'s own requests', f.excludeAzure ? 'left out (user agent SRP/...: the storage resource provider reading the account settings; MicrosoftDefenderForCloud...: Microsoft Defender for Cloud checking the account)' : 'counted (captures made before version 1.3.0 counted them)']];
   }
 
   function capGlance(c) {
@@ -950,7 +955,9 @@
     out.push('### The window');
     out.push(kv([['Start and end (UTC)', utc(run.startUtc) + ' to ' + utc(run.endUtc)], ['Length', PL.dur(run.durationMs)],
       ['Source', w.source === 'live' ? 'live capture: Start and Stop pressed in the tool' : 'entered afterwards'], ['Clock', w.clock || (w.source === 'live' ? '' : 'not applicable: the times were entered')],
-      ['This computer\'s start and stop (before the clock correction)', w.clientStartUtc ? utc(w.clientStartUtc) + ' to ' + utc(w.clientEndUtc) : '']]));
+      ['This computer\'s start and stop (before the clock correction)', w.clientStartUtc ? utc(w.clientStartUtc) + ' to ' + utc(w.clientEndUtc) : ''],
+      ['Planned by the testers', Object.keys(run.planned || {}).map(function (k) { const t = R.TC_CAP[k]; return t ? t.title + ': ' + PL.int(run.planned[k]) + ' ' + (t.plan ? t.plan.unit : '') : ''; }).filter(Boolean).join('; ')],
+      ['The tool\'s own calls during the window', w.toolCalls ? R.captureToolCalls(w.toolCalls) + (w.toolCalls.livePolls ? ' (' + PL.int(w.toolCalls.livePolls) + ' live-view checks)' : '') : '']]));
     if ((run.markers || []).length) {
       out.push('Markers added during the capture:');
       out.push(table([['#', function (m) { return m.seq; }, true], ['UTC', function (m) { return str(m.utc).replace('T', ' ').substring(0, 23); }], ['After start', function (m) { return PL.dur(Date.parse(m.utc) - Date.parse(run.startUtc)); }, true], ['Label', function (m) { return m.label; }], ['Text', function (m) { return m.text; }]], run.markers));
@@ -967,15 +974,20 @@
 
   function capResults(c) {
     const D = c.D, A = c.A, out = [];
-    if (!D || !(D.requests > 0)) return (A && A.verdict ? A.verdict.title + '. ' + A.verdict.text : 'No analysis is attached yet.');
-    const dv = D.derived || {}, o = D.overview, up = D.uploads || {};
-    if (A && A.subResults && A.subResults.length) {
+    const subTable = function (intro) {
       out.push('### Results by sub-test');
-      out.push('The sub-tests ticked for this capture (what the testers did in the application), each measured from the requests Azure logged in the window:');
+      out.push(intro);
       out.push(table([['Sub-test', function (r) { return r.title; }], ['Result', function (r) { return r.value + (r.sub ? ' (' + r.sub + ')' : ''); }],
         ['Detail', function (r) { return r.lines.map(function (l) { return l[0] + ': ' + l[1]; }).join('; '); }], ['Rating', function (r) { return r.chip ? r.chip.text : (R.RATING[r.rating] || R.RATING.na).label; }],
         ['What it means', function (r) { return r.meaning; }]], A.subResults));
+    };
+    if (!D || !(D.requests > 0) || (A && A.noActivity)) {
+      out.push(A && A.verdict ? A.verdict.title + '. ' + A.verdict.text : 'No analysis is attached yet.');
+      if (A && A.subResults && A.subResults.length) subTable('No request from the application was counted in the window. Why, per ticked sub-test, from the request logs (requests left out, requests in the hour around the window) and Azure Monitor (every request to the account):');
+      return out.join(NL + NL);
     }
+    const dv = D.derived || {}, o = D.overview, up = D.uploads || {};
+    if (A && A.subResults && A.subResults.length) subTable('The sub-tests ticked for this capture (what the testers did in the application), each measured from the requests Azure logged in the window:');
     const dir = function (k, word) {
       const r = dv[k], q = R.captureRate(dv, k);
       if (!r || !(r.bytes > 0)) return null;
@@ -984,7 +996,7 @@
     out.push('### Key figures');
     out.push(kv([
       ['Matching requests', PL.int(D.requests) + ' (' + PL.int(nv(o.Failed)) + ' failed, ' + PL.int(nv(o.Throttled)) + ' throttled)'],
-      ['Every request on the account in the window', PL.int(nv(D.scope.All)) + (nv(D.scope.Tool) ? ' (' + PL.int(nv(D.scope.Tool)) + ' of them this tool)' : '')],
+      ['Every request on the account in the window', PL.int(nv(D.scope.All)) + (nv(D.scope.Tool) ? ' (' + PL.int(nv(D.scope.Tool)) + ' of them this tool)' : '') + (nv(D.scope.Azure) ? ' (' + PL.int(nv(D.scope.Azure)) + ' of them Azure itself: the storage resource provider or Microsoft Defender for Cloud)' : '')],
       dir('upload', 'upload'), dir('download', 'download'),
       nv(up.Files) > 0 ? ['Uploaded files', PL.int(nv(up.CommittedFiles)) + ' committed of ' + PL.int(nv(up.Files)) + ' (' + PL.int(nv(up.MultiPart)) + ' in several blocks); time per file from the first byte to the commit: p50 ' + PL.ms(nv(up.Dur50)) + ', p95 ' + PL.ms(nv(up.Dur95)) + ', max ' + PL.ms(nv(up.DurMax))] : null,
       ['Request time (DurationMs)', 'p50 ' + PL.ms(nv(o.E2E50)) + ', p95 ' + PL.ms(nv(o.E2E95)) + ', p99 ' + PL.ms(nv(o.E2E99)) + ', mean ' + PL.ms(nv(o.E2EAvg))],

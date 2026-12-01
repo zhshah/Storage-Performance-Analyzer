@@ -60,6 +60,90 @@ namespace BlobPerfLab
         }
     }
 
+    // Every call the engine makes to another computer, counted per service, with the latest ones kept for the live view
+    // of a capture: what the tool itself did while the application was being measured. Addresses are kept without their
+    // query string, so no SAS token is ever stored. Storage requests are listed only while Detail is on (a capture runs).
+    public static class Outbound
+    {
+        static readonly object Sync = new object();
+        static readonly List<Dictionary<string, object>> Ring = new List<Dictionary<string, object>>();
+        static readonly Dictionary<string, long> Counts = new Dictionary<string, long>();
+        static long seq;
+        public static volatile bool Detail;
+
+        public static long Seq { get { lock (Sync) return seq; } }
+
+        public static Dictionary<string, long> Totals()
+        {
+            lock (Sync) return new Dictionary<string, long>(Counts);
+        }
+
+        public static List<Dictionary<string, object>> Since(long fromSeq, int max)
+        {
+            lock (Sync)
+            {
+                var list = Ring.Where(e => (long)e["seq"] > fromSeq).ToList();
+                return list.Skip(Math.Max(0, list.Count - max)).ToList();
+            }
+        }
+
+        public static void Azure(string method, string url, int status, double ms)
+        {
+            Uri u;
+            if (!Uri.TryCreate(url ?? "", UriKind.Absolute, out u)) return;
+            string path = u.AbsolutePath, service, what;
+            if (u.Host.IndexOf("loganalytics", StringComparison.OrdinalIgnoreCase) >= 0) { service = "logs"; what = "Log Analytics query (request logs)"; }
+            else if (path.IndexOf("/Microsoft.Insights/metrics", StringComparison.OrdinalIgnoreCase) >= 0) { service = "monitor"; what = "Azure Monitor metrics"; }
+            else if (path.IndexOf("/Microsoft.Insights/diagnosticSettings", StringComparison.OrdinalIgnoreCase) >= 0) { service = "monitor"; what = "Diagnostic settings"; }
+            else if (path.IndexOf("Microsoft.ResourceGraph", StringComparison.OrdinalIgnoreCase) >= 0) { service = "arm"; what = "Azure Resource Graph query"; }
+            else if (path.IndexOf("/Microsoft.OperationalInsights/", StringComparison.OrdinalIgnoreCase) >= 0) { service = "arm"; what = "Log Analytics workspace"; }
+            else { service = "arm"; what = "Azure Resource Manager read"; }
+            int p = path.IndexOf("/providers/", StringComparison.OrdinalIgnoreCase);
+            Add(service, method, u.Host, p >= 0 && path.Length - p > 90 ? "\u2026" + path.Substring(path.Length - 90) : path, what, status, ms);
+        }
+
+        public static void Storage(string method, Uri u, int status, double ms)
+        {
+            if (u == null) return;
+            if (!Detail) { lock (Sync) Bump("storage"); return; }
+            string q = u.Query ?? "";
+            string what = q.IndexOf("comp=list", StringComparison.OrdinalIgnoreCase) >= 0 ? "List Blobs" : q.IndexOf("comp=properties", StringComparison.OrdinalIgnoreCase) >= 0 ? "Get Blob Service Properties" : method == "HEAD" ? "Get Blob Properties" : "Get Blob";
+            Add("storage", method, u.Host, u.AbsolutePath, what, status, ms);
+        }
+
+        public static void TimeCheck(string host, double ms, bool ok)
+        {
+            Add("clock", "UDP", host, ":123", "SNTP time check", ok ? 1 : 0, ms);
+        }
+
+        static void Bump(string service)
+        {
+            long n;
+            Counts.TryGetValue(service, out n);
+            Counts[service] = n + 1;
+        }
+
+        static void Add(string service, string method, string host, string path, string what, int status, double ms)
+        {
+            var e = new Dictionary<string, object>();
+            e["utc"] = Clock.Iso(DateTime.UtcNow);
+            e["service"] = service;
+            e["method"] = method;
+            e["host"] = host;
+            e["path"] = path;
+            e["what"] = what;
+            e["status"] = status;
+            e["ms"] = Math.Round(ms, 1);
+            lock (Sync)
+            {
+                Bump(service);
+                e["seq"] = ++seq;
+                Ring.Add(e);
+                if (Ring.Count > 600) Ring.RemoveRange(0, Ring.Count - 600);
+            }
+        }
+    }
+
     public static class Clock
     {
         static readonly Stopwatch Sw = Stopwatch.StartNew();
