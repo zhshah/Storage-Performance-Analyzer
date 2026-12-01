@@ -31,9 +31,9 @@ namespace BlobPerfLab
         public ApiError(int status, string message) : base(message) { Status = status; }
     }
 
-    public sealed class Engine
+    public sealed partial class Engine
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         public const string ToolName = "Azure Storage Performance Analyzer";
         public static Engine Current;
 
@@ -164,6 +164,8 @@ namespace BlobPerfLab
 
         ApiResponse Route(string m, string path, Dictionary<string, string> q, string body, IDictionary extras)
         {
+            var captured = RouteCapture(m, path, body, extras);
+            if (captured != null) return captured;
             if (m == "GET" && path == "/api/engine") return Ok(EngineInfo());
             if (path == "/api/settings") return m == "GET" ? Ok(ReadText(Path.Combine(DataRoot, "settings.json")) ?? "{}") : Ok(SaveSettings(body));
             if (m == "GET" && path == "/api/targets") return Ok(TargetsJson());
@@ -232,6 +234,7 @@ namespace BlobPerfLab
                 if (m == "POST" && action == "import") return Ok(ImportAzure(dir, Body(body)));
                 if (m == "POST" && action == "azure-metrics") return Ok(JobJson(MetricsJob(id, dir, Body(body), Extra(extras, "armToken"))));
                 if (m == "POST" && action == "azure-logs") return Ok(JobJson(LogsJob(id, dir, Body(body), Extra(extras, "laToken"))));
+                if (m == "POST" && action == "azure-activity") return Ok(JobJson(ActivityJob(id, dir, Body(body), Extra(extras, "laToken"))));
                 if (m == "POST" && action == "classic-logs") return Ok(JobJson(ClassicLogsJob(id, dir)));
                 if (m == "POST" && action == "azure-clear") return Ok(ClearAzure(dir, Json.Str(Body(body), "kind", "")));
                 if (m == "POST" && action == "ai-pack") return Ok(JobJson(AiPackJob(id, dir, Body(body))));
@@ -866,6 +869,9 @@ namespace BlobPerfLab
                 sb.Append(",\"hasMetrics\":").Append(File.Exists(Path.Combine(d, "azure-metrics.json")) ? "true" : "false");
                 sb.Append(",\"hasLogs\":").Append(File.Exists(Path.Combine(d, "azure-logs.json")) ? "true" : "false");
                 sb.Append(",\"hasClassicLogs\":").Append(File.Exists(Path.Combine(d, "azure-classic-logs.json")) ? "true" : "false");
+                sb.Append(",\"hasActivity\":").Append(File.Exists(Path.Combine(d, "azure-activity.json")) ? "true" : "false");
+                sb.Append(",\"hasReport\":").Append(File.Exists(Path.Combine(d, "report.html")) ? "true" : "false");
+                sb.Append(",\"hasPack\":").Append(File.Exists(Path.Combine(d, "ai-pack.zip")) ? "true" : "false");
                 sb.Append(",\"hasReport\":").Append(File.Exists(Path.Combine(d, "report.html")) ? "true" : "false");
                 sb.Append(",\"dir\":").Append(Json.Quote(d)).Append('}');
                 items.Add(new KeyValuePair<string, string>(id, sb.ToString()));
@@ -884,7 +890,7 @@ namespace BlobPerfLab
             sb.Append(",\"runSha256\":").Append(Json.Quote(Hashing.Sha256Hex(bytes)));
             sb.Append(",\"dir\":").Append(Json.Quote(dir));
             sb.Append(",\"run\":").Append(Encoding.UTF8.GetString(bytes));
-            foreach (var part in new[] { "azureMetrics:azure-metrics.json", "azureLogs:azure-logs.json", "classicLogs:azure-classic-logs.json", "notes:notes.json", "azureResource:azure-resource.json" })
+            foreach (var part in new[] { "azureMetrics:azure-metrics.json", "azureLogs:azure-logs.json", "classicLogs:azure-classic-logs.json", "notes:notes.json", "azureResource:azure-resource.json", "azureActivity:azure-activity.json" })
             {
                 var kv = part.Split(':');
                 string text = ReadText(Path.Combine(dir, kv[1]));
@@ -921,7 +927,7 @@ namespace BlobPerfLab
 
         string ClearAzure(string dir, string kind)
         {
-            string file = kind == "logs" ? "azure-logs.json" : (kind == "classic" ? "azure-classic-logs.json" : (kind == "resource" ? "azure-resource.json" : "azure-metrics.json"));
+            string file = kind == "logs" ? "azure-logs.json" : kind == "classic" ? "azure-classic-logs.json" : kind == "resource" ? "azure-resource.json" : kind == "activity" ? "azure-activity.json" : "azure-metrics.json";
             string p = Path.Combine(dir, file);
             ReadOnly.LocalWrite(p);
             if (File.Exists(p)) File.Delete(p);
@@ -1126,12 +1132,13 @@ namespace BlobPerfLab
         Job LogsJob(string id, string dir, Dictionary<string, object> b, string token)
         {
             RequireToken(token, "Log Analytics");
+            var sum = Json.Obj(Json.Parse(File.ReadAllText(Path.Combine(dir, "summary.json"), Encoding.UTF8)));
+            string kind = Json.Str(sum, "kind", "synthetic");
+            if (kind == "capture") return CaptureLogsJob(dir, b, token);
             string ws = (Json.Str(b, "workspaceId", "") ?? "").Trim();
             if (!Regex.IsMatch(ws, "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
                 throw new ApiError(400, "Enter the Log Analytics workspace ID (the GUID 'Workspace ID' / customerId, not the resource ID).");
             string account = (Json.Str(b, "accountName", "") ?? "").Trim().ToLowerInvariant();
-            var sum = Json.Obj(Json.Parse(File.ReadAllText(Path.Combine(dir, "summary.json"), Encoding.UTF8)));
-            string kind = Json.Str(sum, "kind", "synthetic");
             string mode = Json.Str(b, "mode", kind == "recorder" ? "window" : "run");
             DateTime from, to;
             RunWindow(dir, out from, out to);
@@ -1449,7 +1456,7 @@ namespace BlobPerfLab
             if (tc.Length == 0) tc = "app";
             r.runId = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-rec" + (tc.Length > 8 ? tc.Substring(0, 8) : tc) + "-" + Guid.NewGuid().ToString("N").Substring(0, 4);
             r.name = Json.Str(b, "name", "Application test");
-            r.testCase = Json.Str(b, "testCase", "TC1");
+            r.testCase = Json.Str(b, "testCase", "OTHER");
             r.operatorName = Json.Str(b, "operator", "");
             r.clientLocation = Json.Str(b, "clientLocation", "");
             r.customer = Json.Str(b, "customer", "");
@@ -1624,11 +1631,11 @@ namespace BlobPerfLab
                 runs.Append(",\"runSha256\":").Append(Json.Quote(Hashing.Sha256Hex(bytes)));
                 // Base64 of gzip keeps large ledgers (IOPS runs) small enough to e-mail; the report un-gzips and re-checks the SHA-256 of the original bytes.
                 runs.Append(",\"runGzB64\":\"").Append(Convert.ToBase64String(Gzip(bytes))).Append('"');
-                foreach (var part in new[] { "azureMetrics:azure-metrics.json", "azureLogs:azure-logs.json", "classicLogs:azure-classic-logs.json", "notes:notes.json", "azureResource:azure-resource.json" })
+                foreach (var part in new[] { "azureMetrics:azure-metrics.json", "azureLogs:azure-logs.json", "classicLogs:azure-classic-logs.json", "notes:notes.json", "azureResource:azure-resource.json", "azureActivity:azure-activity.json" })
                 {
                     var kv = part.Split(':');
                     string text = ReadText(Path.Combine(dir, kv[1]));
-                    if ((kv[0] == "azureLogs" || kv[0] == "classicLogs") && !string.IsNullOrWhiteSpace(text))
+                    if ((kv[0] == "azureLogs" || kv[0] == "classicLogs" || kv[0] == "azureActivity") && !string.IsNullOrWhiteSpace(text))
                         runs.Append(",\"").Append(kv[0]).Append("GzB64\":\"").Append(Convert.ToBase64String(Gzip(new UTF8Encoding(false).GetBytes(text)))).Append('"');
                     else
                         runs.Append(",\"").Append(kv[0]).Append("\":").Append(ScriptSafeJson(text));
@@ -1648,7 +1655,7 @@ namespace BlobPerfLab
             var css = new StringBuilder();
             foreach (var f in new[] { "css/report.css" }) css.Append(File.ReadAllText(Path.Combine(WebRoot, f), Encoding.UTF8)).Append('\n');
             var js = new StringBuilder();
-            foreach (var f in new[] { "js/util.js", "js/icons.js", "js/charts.js", "js/commands.js", "js/report.js" }) js.Append(File.ReadAllText(Path.Combine(WebRoot, f), Encoding.UTF8)).Append('\n');
+            foreach (var f in new[] { "js/util.js", "js/icons.js", "js/charts.js", "js/commands.js", "js/report.js", "js/capture.js" }) js.Append(File.ReadAllText(Path.Combine(WebRoot, f), Encoding.UTF8)).Append('\n');
             js.Append(EmbeddedIcons());
             string title = (kind == "compare" ? "Comparison report - " : "Performance report - ") + string.Join(", ", titles.ToArray());
             string html = template

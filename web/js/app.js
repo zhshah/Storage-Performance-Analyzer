@@ -49,10 +49,10 @@
     bb: { prefix: 'perflab/', blobs: [], loaded: false, bucket: 'all', search: '', truncated: false },
     dataTab: 'blobs', shell: 'cli-ps', probe: { azure: null, fs: null }, inspect: null,
     rf: null, live: null, rec: null, recAttempt: 1, page: '', timers: [],
-    ready: {}, evAck: {}, collect: [], restoreY: 0
+    ready: {}, evAck: {}, collect: [], restoreY: 0, monitor: {}, capForm: null, scan: null
   };
   const RUN_DEFAULTS = {
-    type: 'TC2', target: 'azure', concurrency: 4, iterations: 1, pauseSec: 0, align: true, warmup: true, verify: true,
+    type: 'BULK', target: 'azure', concurrency: 4, iterations: 1, pauseSec: 0, align: true, warmup: true, verify: true,
     retries: 3, timeoutSec: 300, rangeThresholdMiB: 0, rangeMiB: 8, rangeParallel: 4, singleFile: '',
     objectKiB: 4, opsCount: 200, durationSec: 30, iopsConcurrency: 16, name: '', notes: '',
     scaleLevels: '1, 2, 4, 8, 16, 32', iopsLevels: '1, 4, 16, 32, 64',
@@ -60,8 +60,8 @@
   };
   // Read-only edition: every test reads blobs (or on-premises files) that already exist; nothing is written.
   const TYPES = [
-    { id: 'TC2', tc: 'TC2', title: 'Bulk retrieval', text: 'Download a batch of documents that are already in the container (for example 10-20 files).' },
-    { id: 'TC3', tc: 'TC3', title: 'Concurrent users', text: '2-3 users download at the same time, one of them a large document.' },
+    { id: 'BULK', tc: 'BULK', title: 'Bulk retrieval', text: 'Download a batch of documents that are already in the container (for example 10-20 files).' },
+    { id: 'MULTI', tc: 'MULTI', title: 'Concurrent users', text: '2-3 users download at the same time, one of them a large document.' },
     { id: 'SINGLE', tc: 'SINGLE', title: 'Single file, repeated', text: 'One file read several times to show the spread of one operation.' },
     { id: 'THR', tc: 'THR', title: 'Throughput', text: 'Large files with high parallelism: sustained read throughput.' },
     { id: 'LAT', tc: 'LAT', title: 'Latency', text: 'One request at a time: property reads and small reads of the chosen files (p50/p95/p99).' },
@@ -88,16 +88,16 @@
   function planExtras() {
     const s = S.settings, n = function (v) { const x = Number(v); return x > 0 && isFinite(x) ? x : 0; };
     const planning = { linkMbps: n(s.linkMbps), migrateTB: n(s.migrateTB) };
-    const targets = { downloadMiBps: n(s.targetDownloadMiBps), latencyP95Ms: n(s.targetLatencyP95Ms), iopsMin: n(s.targetIops) };
+    const targets = { uploadMiBps: n(s.targetUploadMiBps), downloadMiBps: n(s.targetDownloadMiBps), latencyP95Ms: n(s.targetLatencyP95Ms), iopsMin: n(s.targetIops) };
     const o = {};
     if (planning.linkMbps || planning.migrateTB) o.planning = planning;
-    if (targets.downloadMiBps || targets.latencyP95Ms || targets.iopsMin) o.targets = targets;
+    if (targets.uploadMiBps || targets.downloadMiBps || targets.latencyP95Ms || targets.iopsMin) o.targets = targets;
     return o;
   }
   function targetsText() {
     const t = planExtras().targets;
     if (!t) return '';
-    return [t.downloadMiBps ? 'download \u2265 ' + PL.mibps(t.downloadMiBps) : '',
+    return [t.uploadMiBps ? 'upload \u2265 ' + PL.mibps(t.uploadMiBps) : '', t.downloadMiBps ? 'download \u2265 ' + PL.mibps(t.downloadMiBps) : '',
       t.latencyP95Ms ? 'p95 \u2264 ' + PL.ms(t.latencyP95Ms) : '', t.iopsMin ? '\u2265 ' + PL.int(t.iopsMin) + ' ops/s' : ''].filter(Boolean).join(' \u00b7 ');
   }
 
@@ -148,6 +148,13 @@
   function tag(text, tone) { return h('span', { class: 'tag ' + (tone || '') }, text); }
   function itag(iconName, text, tone) { return h('span', { class: 'tag itag ' + (tone || '') }, ico(iconName, 13), text); }
   // Azure evidence of a run: attached (green), being collected (blue) or not attached (dashed).
+  function actChip(r) {
+    const x = collectItem(r.summary.runId), a = r.summary.activity;
+    const busy = x && !x.aDone;
+    const el = itag('log-analytics', 'logs analysed', r.hasActivity ? (a && a.settled === false ? 'info' : 'ok') : busy ? 'info' : 'miss');
+    el.title = r.hasActivity ? 'Request logs analysed ' + PL.local(a && a.fetchedUtc) + (a && a.settled === false ? ' (read again later for late records)' : '') : busy ? collectText(x) : 'Not analysed yet: open the capture to analyse it';
+    return el;
+  }
   function evChip(r, kind) {
     const has = kind === 'metrics' ? r.hasMetrics : r.hasLogs;
     const x = collectItem(r.summary.runId);
@@ -234,7 +241,7 @@
 
   // =================================================================== shell
   function appName() { return String(S.settings.appName || '').trim(); }
-  function recorderTitle() { return appName() ? appName() + ' recorder' : 'Application recorder'; }
+  function recorderTitle() { return 'Application recorder'; }
   function applyBranding() {
     const pill = document.getElementById('customer-pill');
     const txt = [S.settings.customer, S.settings.project].map(function (x) { return String(x || '').trim(); }).filter(Boolean).join(' \u00b7 ');
@@ -244,7 +251,7 @@
     pill.classList.toggle('ghost', !txt);
     const tt = targetsText();
     pill.title = (txt ? txt + (appName() ? ' \u00b7 application: ' + appName() : '') : 'No customer or project set yet') + (tt ? '\nAcceptance targets: ' + tt : '') + '\nClick to edit';
-    document.getElementById('nav-recorder').textContent = recorderTitle();
+    document.getElementById('nav-recorder').textContent = appTestsTitle();
     PL.timeZone = S.settings.timeZone || PL.browserTimeZone();
     renderNavStatus();
   }
@@ -256,15 +263,48 @@
     box.appendChild(row(az ? 'ok' : '', az ? az.accountName + '/' + az.container : 'Azure target not set', 'storage-account'));
     box.appendChild(row(fs ? 'ok' : '', fs ? 'On-prem: ' + fs.fsPath : 'On-prem target not set', 'file-share'));
     box.appendChild(row(a && a.cliSignedIn ? (a.tokenError ? 'warn' : 'ok') : (a ? 'warn' : ''), a ? (a.cliSignedIn ? (a.tokenError ? 'Azure: sign-in needed (' + a.user + ')' : 'Azure: ' + a.user) : (a.cliInstalled ? 'Azure CLI not signed in' : 'Azure CLI not installed')) : 'Checking Azure sign-in...', 'entra-users'));
-    const busy = S.collect.filter(function (x) { return !(x.mDone && x.lDone); });
+    const busy = S.collect.filter(function (x) { return !allDone(x); });
     if (busy.length) {
       const link = h('a', { class: 'row', href: '#/results/' + encodeURIComponent(busy[busy.length - 1].id), title: collectText(busy[busy.length - 1]) }, h('i', { class: 'dot info' }), ico('monitor', 14), h('span', null, 'Collecting Azure evidence for ' + busy.length + ' run' + (busy.length > 1 ? 's' : '')));
       box.appendChild(link);
     }
     box.appendChild(row('', (S.host.powershell || '') + ' \u00b7 ' + (S.engine.runtime || ''), 'computer'));
+    renderNavDone();
+  }
+  // A step is done when its result exists: the reason is the tooltip of its green check mark.
+  function stepsDone() {
+    const runs = S.runs || [], acct = S.settings.account || (S.targets.azure && S.targets.azure.accountName);
+    const mon = acct && S.monitor[acct] ? S.monitor[acct].res : null;
+    const logged = mon && blobLogSettings(mon).find(function (st) { const w = wsOf(mon, st.workspaceId); return w && w.logs && w.logs.ok; });
+    const kind = function (r) { return r.summary.kind; };
+    const ok = function (r) { return r.summary.status === 'completed'; };
+    const tool = runs.filter(function (r) { return kind(r) !== 'capture' && kind(r) !== 'recorder' && !TX_CASES[r.summary.testCase] && ok(r); });
+    const apps = runs.filter(function (r) { return (kind(r) === 'capture' && r.hasActivity) || kind(r) === 'recorder'; });
+    const reports = runs.filter(function (r) { return r.hasReport || r.hasPack; });
+    const picked = S.sel.blobs.size + S.sel.files.size;
+    return {
+      transfer: runs.some(function (r) { return r.summary.testCase === 'DOWNLOAD' && ok(r); }) ? 'a download test has been run' : '',
+      setup: logged ? 'Azure records every request of ' + acct + ' in workspace ' + (wsOf(mon, logged.workspaceId) || {}).name + ', and this sign-in can read it' : '',
+      targets: S.targets.azure || S.targets.fs ? 'connected: ' + [S.targets.azure ? S.targets.azure.accountName + '/' + S.targets.azure.container : '', S.targets.fs ? S.targets.fs.fsPath : ''].filter(Boolean).join(' and ') : '',
+      data: picked ? picked + ' test file(s) selected' : '',
+      run: tool.length ? tool.length + ' tool-driven test run(s)' : '',
+      capture: apps.length ? apps.length + ' app-driven test(s) analysed or recorded' : '',
+      results: reports.length ? reports.length + ' run(s) with an exported report or AI pack' : ''
+    };
+  }
+  function renderNavDone() {
+    const done = stepsDone();
+    document.querySelectorAll('#nav a[data-route]').forEach(function (a) {
+      const why = done[a.dataset.route];
+      a.classList.toggle('done', !!why);
+      let mark = a.querySelector('.nav-check');
+      if (why && !mark) { mark = h('span', { class: 'nav-check' }, icon('check')); a.appendChild(mark); }
+      if (!why && mark) mark.remove();
+      if (mark) mark.title = 'Done: ' + why;
+    });
   }
   async function loadTargets() { S.targets = await api('GET', '/api/targets'); renderNavStatus(); }
-  async function loadRuns() { S.runs = await api('GET', '/api/runs'); return S.runs; }
+  async function loadRuns() { S.runs = await api('GET', '/api/runs'); renderNavDone(); return S.runs; }
   async function refreshAzureStatus(force) {
     try { S.azure = await api('GET', '/api/azure/status' + (force ? '?refresh=1' : '')); }
     catch (e) { S.azure = { cliInstalled: false, error: e.message }; }
@@ -276,14 +316,17 @@
     try {
       const st = await api('GET', '/api/run/status?files=999999&samples=999999&log=999999');
       const rec = await api('GET', '/api/recorder/status?blobs=999999');
+      const cap = await api('GET', '/api/capture/status');
       const box = document.getElementById('hdr-status');
       PL.clear(box);
       if (st.active) {
         const tx = st.testCase === 'UPLOAD' || st.testCase === 'DOWNLOAD';
         const pct = st.bytesTotal > 0 ? Math.round(100 * Math.min(st.bytesTotal, Math.max(st.bytesDone, tx ? (st.testCase === 'UPLOAD' ? st.wireUp : st.wireDown) : 0)) / st.bytesTotal) : null;
-        box.appendChild(h('a', { class: 'live', href: tx ? '#/transfer' : '#/run', style: { textDecoration: 'none' } }, (tx ? (st.testCase === 'UPLOAD' ? 'Uploading' : 'Downloading') : 'Test running: ' + st.testCase) + ' \u00b7 ' + st.phase + (pct !== null && st.phase === 'measure' ? ' ' + pct + '%' : '')));
+        box.appendChild(h('a', { class: 'live', href: tx ? '#/transfer' : '#/run', style: { textDecoration: 'none' } }, (tx ? (st.testCase === 'UPLOAD' ? 'Uploading' : 'Downloading') : 'Test running: ' + R.tcInfo({ testCase: st.testCase, plan: { readOnly: true } }).title) + ' \u00b7 ' + st.phase + (pct !== null && st.phase === 'measure' ? ' ' + pct + '%' : '')));
+      } else if (cap.active) {
+        box.appendChild(h('a', { class: 'live', href: '#/capture', style: { textDecoration: 'none' } }, 'Capturing application activity \u00b7 ' + PL.dur(cap.elapsedMs)));
       } else if (rec.active) {
-        box.appendChild(h('a', { class: 'live', href: '#/recorder', style: { textDecoration: 'none' } }, 'Recording ' + (appName() || 'application') + ' session ' + (rec.testCase || '')));
+        box.appendChild(h('a', { class: 'live', href: '#/recorder', style: { textDecoration: 'none' } }, 'Recording an application session \u00b7 ' + R.tcInfo({ kind: 'recorder', testCase: rec.testCase }).title));
       } else box.textContent = S.host.computerName ? 'Client: ' + S.host.computerName : '';
     } catch (e) { }
   }
@@ -327,7 +370,7 @@
           pane.appendChild(h('p', { class: 'muted small' }, 'Who the assessment is for. The names appear in the header, on the Overview and recorder pages, and on the cover of every report.'));
           pane.appendChild(h('div', { class: 'form cols2' },
             field('Customer name', inp(s.customer, function (v) { s.customer = v; }, { placeholder: 'e.g. Contoso' }), 'Shown in the header and on reports'),
-            field('Application name', inp(s.appName, function (v) { s.appName = v; }, { placeholder: 'e.g. the document management system' }), 'Names the recorder (step 5) and its reports; leave empty for a generic label'),
+            field('Application name', inp(s.appName, function (v) { s.appName = v; }, { placeholder: 'e.g. the document management system' }), 'Shown in the reports of app-driven tests (activity captures and recorder sessions); leave empty for a generic label'),
             field('Project title', inp(s.project, function (v) { s.project = v; }, { placeholder: 'e.g. Storage migration assessment' }), 'Shown in the header and on the Overview page'),
             field('Default operator', inp(s.operator, function (v) { s.operator = v; }), 'Who runs the tests'),
             field('Default client location', inp(s.clientLocation, function (v) { s.clientLocation = v; }, { placeholder: 'e.g. Data centre 1 - application server' }), 'Where this computer is', 'full')));
@@ -342,6 +385,7 @@
           pane.appendChild(h('h3', { class: 'settings-h' }, 'Acceptance targets'));
           pane.appendChild(h('div', { class: 'form cols2' },
             field('Download throughput, at least (MiB/s)', numIn('targetDownloadMiBps', 0.01, 1000000, 0.1, 'e.g. 50'), 'Azure to on-premises (reads for the on-premises baseline)'),
+            field('Upload throughput, at least (MiB/s)', numIn('targetUploadMiBps', 0.01, 1000000, 0.1, 'e.g. 20'), 'Uploads of the application, measured from the Azure logs (step 5, activity capture)'),
             field('Request latency p95, at most (ms)', numIn('targetLatencyP95Ms', 0.1, 600000, 1, 'e.g. 50'), 'Latency and IOPS tests: 19 of 20 small requests faster than this'),
             field('Operations per second, at least', numIn('targetIops', 1, 10000000, 1, 'e.g. 500'), 'IOPS tests')));
         } else {
@@ -375,7 +419,7 @@
     const page = m ? m[1] : 'transfer';
     const arg = m ? decodeURIComponent(m[2] || '') : '';
     S.page = page;
-    document.querySelectorAll('#nav a').forEach(function (a) { a.classList.toggle('active', a.dataset.route === page); });
+    document.querySelectorAll('#nav a').forEach(function (a) { a.classList.toggle('active', a.dataset.route === page || (page === 'recorder' && a.dataset.route === 'capture')); });
     PL.clear(view);
     const fn = PAGES[page] || PAGES.transfer;
     Promise.resolve(fn(arg)).catch(function (e) { view.appendChild(h('div', { class: 'card' }, h('h2', null, 'Something went wrong'), h('p', { class: 'muted' }, e.message))); });
@@ -463,28 +507,59 @@
       return card;
     }
     const c = T.conn;
+    c.authMode = c.authMode || (S.settings.targetAuth === 'sas' || S.settings.targetAuth === 'sharedkey' ? S.settings.targetAuth : 'bearer');
+    if (!c.accountName && S.settings.account) { c.accountName = S.settings.account; c.container = c.container || S.settings.container || ''; }
     card.appendChild(h('h2', null, 'Connect to the storage account'));
-    card.appendChild(h('p', { class: 'sub' }, 'The storage account name, the container and one of its access keys (Azure portal > Storage account > Security + networking > Access keys). The key stays in the memory of this PowerShell window and is never saved.'));
-    card.appendChild(h('div', { class: 'form cols3' },
+    card.appendChild(h('p', { class: 'sub' }, 'The storage account, the container and how to sign in. Microsoft Entra ID needs no secret: it uses your Azure sign-in on this computer. A SAS token or an access key stays in the memory of this PowerShell window and is never saved.'));
+    card.appendChild(h('div', { class: 'form cols2' },
       field('Storage account', inp(c.accountName, function (v) { c.accountName = v.trim().toLowerCase(); }, { placeholder: 'mystorageaccount', autocomplete: 'off', spellcheck: 'false' })),
-      field('Container', inp(c.container, function (v) { c.container = v.trim().toLowerCase(); }, { placeholder: 'documents', autocomplete: 'off', spellcheck: 'false' })),
-      field('Access key', inp('', function (v) { c.accountKey = v.trim(); }, { type: 'password', autocomplete: 'off', placeholder: 'key1 or key2' }))));
+      field('Container', inp(c.container, function (v) { c.container = v.trim().toLowerCase(); }, { placeholder: 'documents', autocomplete: 'off', spellcheck: 'false' }))));
+    const secretHost = h('div', { class: 'mt' });
+    const authCard = function (value, title, text, iconName) {
+      const r = h('input', { type: 'radio', name: 'tx-auth', value: value, checked: c.authMode === value ? true : null });
+      r.addEventListener('change', function () { c.authMode = value; renderSecret(); });
+      return h('label', { class: 'radio-card' }, r, ico(iconName, 22), h('div', null, h('b', null, title), h('span', null, text)));
+    };
+    const renderSecret = function () {
+      PL.clear(secretHost);
+      if (c.authMode === 'bearer') {
+        const a = S.azure || {};
+        const ok = signedIn();
+        secretHost.appendChild(h('div', { class: 'check-row' }, h('i', { class: 'dot ' + (ok ? 'ok' : 'warn') }), ico('entra-users', 20),
+          h('div', null, h('b', null, ok ? 'Signed in as ' + (a.user || 'the Azure CLI / Az PowerShell account') : a.cliSignedIn && a.tokenError ? 'The Azure sign-in of ' + a.user + ' has expired' : 'Not signed in to Azure on this computer'),
+            h('div', { class: 'small muted' }, 'The identity needs Storage Blob Data Reader on the container (the tool only reads). ' + (a.tenantId ? 'Tenant ' + a.tenantId + '. ' : '') + 'For an account in another tenant, enter its tenant ID below.'))));
+        secretHost.appendChild(h('div', { class: 'form cols2 mt' }, field('Tenant ID (only for another tenant)', inp(S.settings.tenantId || '', function (v) { settingsSave({ tenantId: v.trim() }); }, { placeholder: 'GUID or domain, optional' }))));
+        secretHost.appendChild(h('div', { class: 'actions mt' },
+          btn(ok ? 'Sign in again (az login)' : 'Sign in (az login)', { cls: 'sm', icon: 'ext', disabled: !a.cliInstalled, title: a.cliInstalled ? 'Opens the Azure CLI sign-in in a new window' : 'Azure CLI is not installed: use Connect-AzAccount in Az PowerShell, then Refresh', onclick: async function () { await api('POST', '/api/azure/login'); toast('A sign-in window was opened. Complete it, then press Refresh.', 'info', 8000); } }),
+          btn('Refresh', { cls: 'sm', icon: 'refresh', onclick: async function () { await refreshAzureStatus(true); renderSecret(); } })));
+      } else if (c.authMode === 'sas') secretHost.appendChild(field('SAS token or container SAS URL', inp('', function (v) { c.sasToken = v.trim(); }, { type: 'password', autocomplete: 'off', placeholder: 'sv=...&sp=rl&sig=...' }), 'Needs read and list (rl) on the container. Write permissions are not needed: the tool only reads.'));
+      else secretHost.appendChild(field('Access key', inp('', function (v) { c.accountKey = v.trim(); }, { type: 'password', autocomplete: 'off', placeholder: 'key1 or key2' }), 'Azure portal > Storage account > Security + networking > Access keys. It gives full access to the account, although the tool only reads with it.'));
+    };
+    card.appendChild(h('div', { class: 'lbl mt' }, 'Sign in with'));
+    card.appendChild(h('div', { class: 'radio-row mt' }, authCard('bearer', 'Microsoft Entra ID', 'recommended: your Azure sign-in, no secret', 'entra-users'), authCard('sas', 'SAS token', 'read and list, time-limited', 'sas'), authCard('sharedkey', 'Access key', 'Shared Key of the account', 'access-key')));
+    card.appendChild(secretHost);
+    renderSecret();
     card.appendChild(h('div', { class: 'actions mt' },
       btn('Connect', { cls: 'primary', icon: 'check', onclick: async function () {
-        if (!c.accountName || !c.container || !c.accountKey) throw new Error('Enter the storage account, the container and an access key.');
-        S.targets = await api('POST', '/api/targets/azure', { accountName: c.accountName, container: c.container, authMode: 'sharedkey', accountKey: c.accountKey });
-        c.accountKey = '';
+        if (!c.accountName || !c.container) throw new Error('Enter the storage account and the container.');
+        if (c.authMode === 'sharedkey' && !c.accountKey) throw new Error('Enter an access key, or sign in with Microsoft Entra ID.');
+        if (c.authMode === 'sas' && !c.sasToken) throw new Error('Enter the SAS token, or sign in with Microsoft Entra ID.');
+        if (c.authMode === 'bearer' && !signedIn()) throw new Error('Sign in to Azure first (Sign in, then Refresh), or use a SAS token or an access key.');
+        const body = { accountName: c.accountName, container: c.container, authMode: c.authMode };
+        if (c.authMode === 'sharedkey') body.accountKey = c.accountKey;
+        if (c.authMode === 'sas') body.sasToken = c.sasToken;
+        S.targets = await api('POST', '/api/targets/azure', body);
+        c.accountKey = ''; c.sasToken = '';
         T.editConn = false;
         T.az = { prefix: '', folders: [], blobs: [], loaded: false, truncated: false, search: '' };
         T.remote.clear(); T.remoteFolders.clear();
         txPersist();
-        settingsSave({ account: S.targets.azure.accountName, container: S.targets.azure.container });
+        settingsSave({ account: S.targets.azure.accountName, container: S.targets.azure.container, targetAuth: c.authMode });
         renderNavStatus();
-        toast('Connected to ' + S.targets.azure.accountName + ' / ' + S.targets.azure.container, 'ok');
+        toast('Connected to ' + S.targets.azure.accountName + ' / ' + S.targets.azure.container + ' with ' + ({ bearer: 'Microsoft Entra ID', sas: 'the SAS token', sharedkey: 'the access key' })[c.authMode], 'ok');
         route();
       } }),
-      az ? btn('Cancel', { cls: 'ghost', onclick: function () { T.editConn = false; route(); } }) : null,
-      h('a', { class: 'btn ghost', href: '#/targets' }, 'Use a SAS token or Microsoft Entra ID instead')));
+      az ? btn('Cancel', { cls: 'ghost', onclick: function () { T.editConn = false; route(); } }) : null));
     return card;
   }
 
@@ -780,7 +855,8 @@
       h('a', { class: 'btn', href: '#/transfer' }, 'New transfer')
     ]));
     host.appendChild(flowBanner(up, false, run));
-    host.appendChild(h('div', { class: 'rpt' }, R.summaryBlock(R.assess(bundle), { compact: true })));
+    const TA = R.assess(bundle);
+    host.appendChild(h('div', { class: 'rpt' }, R.summaryBlock(TA, { compact: true })));
     const tiles = h('div', { class: 'rpt-kpis mt' });
     const p = run.probe || {};
     const http = PL.dist(p.httpMs || []), tcp = PL.dist(p.tcpMs || []);
@@ -797,6 +873,8 @@
     host.appendChild(h('div', { class: 'card mt' }, h('h3', null, 'Throughput during the transfer (MiB/s, 1-second window)'), h('div', { class: 'rpt' }, chartEl)));
     PLC.line(chartEl, { series: [{ name: up ? 'Upload' : 'Download', color: up ? '#0f6cbd' : '#12805a', points: R.rateSeries(run.samples || [], [up ? 'up' : 'down'], 1000), area: true }],
       bands: (run.windows || []).map(function (w) { return { x0: w.t0, x1: w.t1, label: 'timed transfer' }; }), height: 220, y: { format: R.fmtAuto }, empty: 'No samples recorded.' });
+    R._secNo = 0;
+    host.appendChild(h('div', { class: 'rpt tx-concl mt' }, R._.conclusionSection(TA)));
     const saveRoot = (!up && run.plan && run.plan.downloadDir ? String(run.plan.downloadDir).replace(/[\\/]+$/, '') + '\\' : '').toLowerCase();
     const shownDest = function (f) { const d = String(f.dest || ''); return saveRoot && d.toLowerCase().indexOf(saveRoot) === 0 ? d.substring(saveRoot.length) : d; };
     host.appendChild(h('div', { class: 'card mt' }, h('h3', null, 'Files'), up ? null : h('p', { class: 'small muted' }, run.plan && run.plan.downloadDir ? 'Saved in ' + run.plan.downloadDir : 'Read into memory and discarded: nothing was saved on this computer.'), h('div', { class: 'rpt' }, R.table([
@@ -981,14 +1059,15 @@
     const s = S.settings;
     const runs = await loadRuns().catch(function () { return []; });
     const az = S.targets.azure, fs = S.targets.fs;
-    const synthetic = runs.filter(function (r) { return r.summary.kind !== 'recorder'; });
+    const synthetic = runs.filter(function (r) { return r.summary.kind !== 'recorder' && r.summary.kind !== 'capture'; });
     const recs = runs.filter(function (r) { return r.summary.kind === 'recorder'; });
+    const caps = runs.filter(function (r) { return r.summary.kind === 'capture'; });
     const withEvidence = runs.filter(function (r) { return r.hasMetrics || r.hasLogs || r.hasClassicLogs; }).length;
-    const byTc = PL.groupBy(synthetic, function (r) { return r.summary.testCase; });
+    const toolRuns = synthetic.filter(function (r) { return !TX_CASES[r.summary.testCase]; });
     view.appendChild(h('div', { class: 'hero' },
       h('div', { class: 'eyebrow' }, 'Storage performance proof of concept'),
       h('h1', null, s.project || 'Azure Blob Storage performance evaluation'),
-      h('p', null, 'Measure how fast data comes from Azure Blob Storage to the on-premises network, read what Azure Monitor recorded for the same test windows, and compare with the existing on-premises storage - with evidence a third party can verify. Read-only: the tool never creates, changes or deletes anything in Azure or on-premises.'),
+      h('p', null, 'Measure how fast data comes from Azure Blob Storage to the on-premises network, capture what your own application does on the storage account during a test, read what Azure Monitor recorded, and compare with the existing on-premises storage - with evidence a third party can verify. Read-only: the tool never creates, changes or deletes anything in Azure or on-premises.'),
       h('div', { class: 'hero-chips' },
         h('span', { class: 'hero-chip' }, h('i', { class: 'dot ' + (az ? 'ok' : '') }), ico('storage-account', 16), az ? 'Azure: ' + az.accountName + ' / ' + az.container : 'Azure target not configured'),
         h('span', { class: 'hero-chip' }, h('i', { class: 'dot ' + (fs ? 'ok' : '') }), ico('file-share', 16), fs ? 'On-prem: ' + fs.fsPath : 'On-prem target optional'),
@@ -998,14 +1077,26 @@
       return h('a', { class: 'step', href: href }, h('span', { class: 'sn sni' }, ico(iconName, 20), h('b', null, n)), status ? h('span', { class: 'st' }, status) : null, h('h3', null, title), h('p', null, text));
     };
     view.appendChild(h('div', { class: 'steps' },
-      step('1', '#/setup', 'Check Azure monitoring', 'See what Azure records for the account, and get the commands your Azure team runs to turn on request logs.', s.workspaceCustomerId ? tag('workspace set', 'ok') : tag('to do', 'warn'), 'monitor'),
+      step('1', '#/setup', 'Check Azure monitoring', 'See what Azure records for the account, and get the commands your Azure team runs to turn on request logs.', stepsDone().setup ? tag('in place', 'ok') : s.workspaceCustomerId ? tag('workspace set', 'ok') : tag('to do', 'warn'), 'monitor'),
       step('2', '#/targets', 'Connect storage targets', 'Azure Blob container (key, SAS or Entra ID, read access is enough) and optionally an on-premises path for a baseline.', az ? tag('Azure ready', 'ok') : tag('to do', 'warn'), 'storage-account'),
       step('3', '#/data', 'Choose what to read', 'Pick blobs that are already in the container, and files on the on-premises share for the baseline.', S.sel.files.size || S.sel.blobs.size ? tag((S.sel.files.size + S.sel.blobs.size) + ' selected', 'ok') : tag('none selected'), 'files'),
-      step('4', '#/run', 'Run TC2, TC3 and more', 'Bulk retrieval, concurrent users, throughput, latency and IOPS, plus sweeps that find the best parallelism.', tag((byTc.TC2 || []).length + ' / ' + (byTc.TC3 || []).length + ' runs', (byTc.TC2 && byTc.TC3) ? 'ok' : ''), 'run'),
-      step('5', '#/recorder', appName() ? 'Record ' + appName() + ' tests' : 'Record application tests', 'Time user action, acknowledgement and asynchronous blob writes while testers use ' + (appName() || 'the application') + '.', tag(recs.length + ' session(s)', recs.length ? 'ok' : ''), 'recorder'),
+      step('4', '#/run', 'Run tool-driven tests', 'The tool reads the chosen files: bulk retrieval, concurrent users, throughput, latency and IOPS, plus sweeps that find the best parallelism. Run them on Azure and on the on-premises target to compare.', tag(toolRuns.length + ' run(s)', toolRuns.length ? 'ok' : ''), 'run'),
+      step('5', '#/capture', appTestsTitle(), 'Your application makes the requests: tick the sub-tests (bulk upload, bulk retrieval, concurrent operations, IOPS, response time, listing, delete) and the tool captures the window from Azure\'s own records, one result per sub-test. The recorder times user actions.', tag(caps.length + ' capture(s) \u00b7 ' + recs.length + ' session(s)', caps.length || recs.length ? 'ok' : ''), 'recorder'),
       step('6', '#/results', 'Evidence, reports, comparison', 'Attach Azure Monitor and log evidence, export HTML/PDF reports and AI analysis packs, compare with on-premises storage.', tag(withEvidence + ' with Azure evidence', withEvidence ? 'ok' : ''), 'report')));
+    const path = function (iconName, title, text, steps, items) {
+      return h('div', { class: 'card path' }, h('h3', { class: 'h-ico' }, ico(iconName, 20), title), h('p', { class: 'small' }, text),
+        h('div', { class: 'path-steps' }, steps), h('ul', { class: 'small' }, items.map(function (x) { return h('li', null, x); })));
+    };
+    view.appendChild(h('div', { class: 'paths' },
+      path('recorder', 'App-driven tests', 'Your application makes the requests; the tool reads what Azure recorded for the test window.', ['Steps ', h('b', null, '1, 5 and 6')],
+        ['Needs an Azure sign-in with Monitoring Reader on the account and Log Analytics Reader on the workspace.', 'Not needed: storage keys, test files or the on-premises target. Runs on any computer.']),
+      path('storage-account', 'Tool-driven tests', 'The tool reads blobs that are already in the container, from the computer whose network path matters.', ['Steps ', h('b', null, '1 to 4, then 6')],
+        ['Needs read access to the container (Microsoft Entra ID, SAS or key) and test files in it.', 'The on-premises target is optional: only for a comparison with today\'s storage.']),
+      path('file-share', 'Compare with today\'s storage', 'Run the same test type with the same files on the on-premises target and on Azure.', ['Step ', h('b', null, '4'), ' twice, then step ', h('b', null, '6'), ': tick both runs and Compare selected'],
+        ['The comparison report checks that the runs are like for like, puts the results side by side and concludes which is faster.'])));
     const trace = [
       ['Test start/end times, file count, total size, concurrent users', 'Every run: UTC windows to the millisecond, minute-aligned; files, bytes and virtual users in the test record', 'Report: Test record'],
+      ['What the application did on the storage account during a test: uploads, downloads, requests per second, response times, errors', 'Activity capture: a time window (live, or entered afterwards) analysed from Azure Monitor and the StorageBlobLogs request logs, filtered to the application\'s caller IP, identity or user agent', 'Capture report'],
       ['Duration from user action to application acknowledgement or completed download', recorderTitle() + ': Start / Acknowledged / Download completed clicks per attempt; synthetic runs: per-file time to HTTP 201 or last byte', 'Recorder report: Attempts'],
       ['Time until the asynchronous buffer/job finishes writing to Azure Blob', 'Recorder container watcher: blob Creation-Time from Azure (corrected by measured clock offset) and first-seen time', 'Recorder report: Attempts'],
       ['Application errors or retries; repeat tests', 'Recorder Error/Retry events; synthetic runs log every retry as a separate request; iterations with CV', 'Report: Repeatability; Errors, retries and throttling'],
@@ -1023,9 +1114,9 @@
       h('div', { class: 'card' }, h('h2', null, 'Recent runs'), runs.length ? h('div', { class: 'stack' }, runs.slice(0, 6).map(function (r) {
         const x = r.summary;
         return h('a', { href: '#/results/' + encodeURIComponent(x.runId), style: { display: 'block', textDecoration: 'none', color: 'inherit', padding: '10px 0', borderTop: '1px solid var(--line)' } },
-          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' } }, h('b', null, x.name), x.kind === 'recorder' ? tag('App session', 'info') : tag(x.testCase || '', 'info')),
-          h('div', { class: 'small muted' }, PL.local(x.startUtc) + ' \u00b7 ' + (x.kind === 'recorder' ? (x.events || 0) + ' events' : (x.mibps !== undefined ? PL.mibps(x.mibps) + ' \u00b7 ' + PL.bytes(x.bytes) : ''))));
-      })) : h('p', { class: 'muted' }, 'No runs yet. Start with steps 1-3, then run TC2.'))));
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' } }, h('b', null, x.name), x.kind === 'recorder' ? tag('App session', 'info') : x.kind === 'capture' ? tag('App activity', 'info') : tag(R.tcInfo(x).title, 'info')),
+          h('div', { class: 'small muted' }, PL.local(x.startUtc) + ' \u00b7 ' + (x.kind === 'recorder' ? (x.events || 0) + ' events' : x.kind === 'capture' ? (x.activity ? PL.int(x.activity.requests || 0) + ' requests' : 'waiting for the request logs') : (x.mibps !== undefined ? PL.mibps(x.mibps) + ' \u00b7 ' + PL.bytes(x.bytes) : ''))));
+      })) : h('p', { class: 'muted' }, 'No runs yet. Start with the Download test, an app-driven test, or steps 1 to 4.'))));
   };
 
   // =================================================================== Azure set-up
@@ -1033,22 +1124,42 @@
   PAGES.setup = async function () {
     const s = S.settings;
     view.appendChild(pageHead('Step 1', 'Azure monitoring set-up', 'Check what Azure records for every test window. Platform metrics (Ingress, Egress, Transactions, latency, availability) are collected by Azure Monitor automatically at 1-minute grain and kept 93 days; a diagnostic setting adds one log record per request in Log Analytics. This tool only reads them: the commands below are for your Azure team, who run them once before testing. The tool never runs them.', null, 'monitor'));
-    const grid = h('div', { class: 'grid g-side' });
+    const evAcct = s.account || (S.targets.azure && S.targets.azure.accountName);
+    const guideHost = h('div');
+    if (evAcct) view.appendChild(monitoringCard(evAcct, { onResult: function () { renderGuide(); } }));
+    const grid = h('div', { class: 'grid g-side', style: evAcct ? { marginTop: '18px' } : null });
     view.appendChild(grid);
     const left = h('div', { class: 'stack' }), right = h('div', { class: 'stack' });
     grid.appendChild(left); grid.appendChild(right);
-    const guideHost = h('div');
     const renderGuide = function () {
       PL.clear(guideHost);
-      const tabs = h('div', { class: 'tabs' }, PLCMD.shells.map(function (sh) {
-        return h('button', { type: 'button', class: 'tab' + (S.shell === sh.id ? ' active' : ''), onclick: function () { S.shell = sh.id; renderGuide(); } }, sh.label);
+      const mon = evAcct && S.monitor[evAcct] ? S.monitor[evAcct].res : null;
+      const found = mon ? blobLogSettings(mon)[0] : null;
+      const fws = found ? wsOf(mon, found.workspaceId) : null;
+      const secs = PLCMD.setup(Object.assign({}, s, {
+        container: s.container || (S.targets.azure && S.targets.azure.container),
+        diagName: s.diagName || (found && found.name) || '',
+        workspace: s.workspace || (fws && fws.name) || '',
+        workspaceResourceGroup: s.workspaceResourceGroup || (fws && (!s.workspace || s.workspace === fws.name) && fws.resourceGroup) || ''
       }));
-      guideHost.appendChild(tabs);
-      PLCMD.setup(Object.assign({}, s, { container: s.container || (S.targets.azure && S.targets.azure.container) })).forEach(function (sec, i) {
+      const states = secs.map(function (sec) { return guideStatus(sec.id, evAcct); });
+      const inPlace = states.filter(function (x) { return x.s === 'done'; }).length, needed = states.filter(function (x) { return x.s === 'need'; }).length;
+      guideHost.appendChild(R.note(!evAcct || !S.monitor[evAcct] ? 'Each step says whether it is needed once the tool has read the configuration of the account (Azure monitoring check at the top of the page, after sign-in).'
+        : needed ? needed + ' step(s) are needed for this account; ' + inPlace + ' are already in place (green) and can be skipped. Only the steps marked Needed have to be run.'
+        : 'Nothing is needed for this account: everything the tool uses is already in place (green). The commands stay available for reference.', needed ? 'warn' : 'ok'));
+      guideHost.appendChild(h('div', { class: 'tabs mt' }, PLCMD.shells.map(function (sh) {
+        return h('button', { type: 'button', class: 'tab' + (S.shell === sh.id ? ' active' : ''), onclick: function () { S.shell = sh.id; renderGuide(); } }, sh.label);
+      })));
+      secs.forEach(function (sec, i) {
         const code = sec.code[S.shell] || sec.code.kql;
         const shellLabel = sec.code[S.shell] ? (PLCMD.shells.find(function (x) { return x.id === S.shell; }) || {}).label : 'KQL';
-        guideHost.appendChild(h('div', { class: 'guide-step' }, h('div', { class: 'gn gni' }, ico(GUIDE_ICONS[sec.id] || 'monitor', 20), h('b', null, String(i + 1))),
-          h('div', null, h('h3', null, sec.title), h('p', null, sec.why), code ? codeBox(code, shellLabel) : null)));
+        const st = states[i];
+        const box = code ? codeBox(code, shellLabel) : null;
+        guideHost.appendChild(h('div', { class: 'guide-step' + (st.s === 'done' ? ' done' : '') }, h('div', { class: 'gn gni' }, ico(GUIDE_ICONS[sec.id] || 'monitor', 20), h('b', null, String(i + 1))),
+          h('div', null, h('h3', null, sec.title),
+            h('div', { class: 'guide-status ' + st.s }, st.s === 'done' ? icon('check') : null, h('b', null, { done: 'Already in place', need: 'Needed', info: 'Optional', unknown: 'Not checked yet' }[st.s]), ' ' + st.t),
+            h('p', null, sec.why),
+            box && st.s === 'done' ? h('details', { class: 'adv mt' }, h('summary', null, 'Show the commands anyway'), box) : box)));
       });
     };
     const upd = function (k) { return function (v) { const p = {}; p[k] = v; settingsSave(p); renderGuide(); }; };
@@ -1074,12 +1185,12 @@
         field('Region', inp(s.location, upd('location'), { placeholder: 'e.g. westeurope (Find account fills it)' })),
         field('Container', inp(s.container || (S.targets.azure && S.targets.azure.container), upd('container'))),
         field('Tenant ID (optional)', inp(s.tenantId, upd('tenantId'))),
-        field('Log Analytics workspace', inp(s.workspace || 'law-blob-perf', upd('workspace'))),
+        field('Log Analytics workspace', inp(s.workspace, upd('workspace'), { placeholder: 'law-blob-perf, or the one the check finds' })),
         field('Workspace resource group', inp(s.workspaceResourceGroup, upd('workspaceResourceGroup'), { placeholder: 'same as account' })),
-        field('Diagnostic setting name', inp(s.diagName || 'blob-perf-diagnostics', upd('diagName'))),
+        field('Diagnostic setting name', inp(s.diagName, upd('diagName'), { placeholder: 'blob-perf-diagnostics, or the one the check finds' })),
         field('Workspace ID (GUID)', inp(s.workspaceCustomerId, upd('workspaceCustomerId'), { placeholder: 'filled by Check configuration' }), 'Needed to fetch logs'),
         field('Principal object ID for RBAC (optional)', inp(s.principal, upd('principal')), 'User/group that runs the tool with Entra ID', 'span2'))));
-    left.appendChild(h('div', { class: 'card' }, h('h2', null, 'Commands for your Azure team'), h('p', { class: 'sub' }, 'This tool never runs these commands; it only reads the result. Your Azure team copies each block in order: the ones that change settings (the diagnostic setting, the workspace, role assignments) need their permissions. The Azure CLI blocks work in Windows PowerShell / PowerShell 7 or in Bash (Azure Cloud Shell); Az PowerShell needs Az.Accounts, Az.Storage, Az.Monitor and Az.OperationalInsights.'), guideHost));
+    left.appendChild(h('div', { class: 'card' }, h('h2', null, 'Commands for your Azure team'), h('p', { class: 'sub' }, 'Why they are here: the tool only reads, so anything that has to be set up in Azure (a workspace, the diagnostic setting that records every request, read roles) is done by your Azure team. Each step below says whether this account needs it: steps already in place have a green check and can be skipped. The tool never runs these commands. The Azure CLI blocks work in Windows PowerShell / PowerShell 7 or in Bash (Azure Cloud Shell); Az PowerShell needs Az.Accounts, Az.Storage, Az.Monitor and Az.OperationalInsights.'), guideHost));
     renderGuide();
 
     const a = S.azure || await refreshAzureStatus();
@@ -1096,8 +1207,8 @@
       h('div', { class: 'actions mt' },
         btn('Sign in (az login)', { cls: 'sm', disabled: !a.cliInstalled, onclick: async function () { await api('POST', '/api/azure/login'); toast('A sign-in window was opened. Complete it, then press Refresh.', 'info', 8000); } }),
         btn('Refresh', { cls: 'sm', icon: 'refresh', onclick: async function () { await refreshAzureStatus(true); route(); } }))));
-    const evAcct = s.account || (S.targets.azure && S.targets.azure.accountName);
     if (evAcct) right.appendChild(evidenceCard(evAcct));
+    else right.appendChild(h('div', { class: 'card' }, h('h2', { class: 'h-ico' }, ico('diagnostic-settings', 22), 'Azure Monitor configuration'), R.note('Enter the storage account in Parameters (or press Find account): the tool then reads, with your sign-in, every diagnostic setting of the account and where it sends its metrics and request logs.', 'info')));
     right.appendChild(inspectCard());
     right.appendChild(h('div', { class: 'card' }, h('h2', null, 'What is collected'),
       h('ul', { class: 'small', style: { paddingLeft: '18px', margin: '6px 0 0' } },
@@ -1107,6 +1218,175 @@
         h('li', null, h('b', null, 'StorageBlobLogs'), ' - one row per request with DurationMs, ServerLatencyMs, sizes, caller IP and the client request ID the tool sends, so every tool request is matched one-to-one.'),
         h('li', null, 'Metrics appear in 1-3 minutes. Azure stamps storage minutes after aggregating them, so traffic can show up a minute later than it happened; the report measures and aligns this delay. Logs (with exact request times) arrive in about 5-10 minutes.'))));
   };
+
+  // =================================================================== Azure Monitor configuration of the account
+  // Every diagnostic setting of the account and of its blob, file, queue and table services: what each one sends and
+  // where to, the Log Analytics workspaces they use, whether blob request records arrive there, and whether this
+  // sign-in can read them. Read with the signed-in identity; nothing is changed.
+  async function monitoring(acct, force) {
+    const c = S.monitor[acct];
+    if (c && !force && Date.now() - c.at < READY_TTL) return c.res;
+    const r = await api('POST', '/api/azure/monitoring', { accountName: acct, resourceId: resourceId(acct) });
+    const res = await waitJob(r.jobId);
+    S.monitor[acct] = { at: Date.now(), res: res };
+    adoptMonitoring(acct, res);
+    renderNavDone();
+    return res;
+  }
+  function logOn(st, c) { return (st.logs || []).some(function (l) { return l.enabled && (l.category === c || /^allLogs$/i.test(l.category)); }); }
+  // Settings on the blob service that send StorageRead and StorageWrite (or all logs) to a workspace.
+  function blobLogSettings(res) {
+    const blob = (res.scopes || []).find(function (sc) { return sc.scope === 'blob'; }) || { settings: [] };
+    return (blob.settings || []).filter(function (st) { return st.workspaceId && logOn(st, 'StorageRead') && logOn(st, 'StorageWrite'); });
+  }
+  function wsOf(res, id) { return (res.workspaces || []).find(function (w) { return String(w.id).toLowerCase() === String(id || '').toLowerCase(); }) || null; }
+  function adoptMonitoring(acct, res) {
+    const a = res.account || {}, s = S.settings, patch = {};
+    if (a.ok && (!s.account || s.account === acct)) {
+      if (s.account !== acct) patch.account = acct;
+      if (s.subscriptionId !== a.subscriptionId) patch.subscriptionId = a.subscriptionId;
+      if (s.resourceGroup !== a.resourceGroup) patch.resourceGroup = a.resourceGroup;
+      if (a.location && s.location !== a.location) patch.location = a.location;
+    }
+    const used = blobLogSettings(res).map(function (st) { return wsOf(res, st.workspaceId); }).filter(function (w) { return w && w.customerId; });
+    if (used.length && !used.some(function (w) { return w.customerId === s.workspaceCustomerId; })) {
+      patch.workspaceCustomerId = used[0].customerId; patch.workspace = used[0].name; patch.workspaceResourceGroup = used[0].resourceGroup;
+    }
+    if (Object.keys(patch).length) settingsSave(patch);
+  }
+  const SCOPE_LABEL = { account: 'Account', blob: 'Blob', file: 'File', queue: 'Queue', table: 'Table' };
+  function destOf(res, st) {
+    const out = [];
+    if (st.workspaceId) { const w = wsOf(res, st.workspaceId); out.push(h('div', null, ico('log-analytics', 14), ' Log Analytics: ', h('b', null, (w && w.name) || short(st.workspaceId)), h('span', { class: 'muted' }, ' (' + ((w && w.resourceGroup) || '') + ')'), st.destinationType ? h('span', { class: 'muted' }, ' \u00b7 ' + (st.destinationType === 'Dedicated' ? 'resource-specific tables' : st.destinationType)) : null)); }
+    if (st.storageAccountId) out.push(h('div', null, ico('storage-account', 14), ' Archive to storage account ', h('b', null, short(st.storageAccountId))));
+    if (st.eventHubRuleId) out.push(h('div', null, ico('monitor', 14), ' Event hub ', h('b', null, st.eventHubName || short(String(st.eventHubRuleId).replace(/\/authorizationrules\/.*$/i, '')))));
+    if (st.partnerId) out.push(h('div', null, 'Partner solution ', h('b', null, short(st.partnerId))));
+    return out.length ? out : h('span', { class: 'muted' }, 'no destination');
+  }
+  function catTags(list) {
+    if (!list || !list.length) return h('span', { class: 'muted' }, '-');
+    return h('div', { class: 'cat-tags' }, list.map(function (l) { return tag((l.enabled ? '\u2713 ' : '\u2715 ') + l.category, l.enabled ? 'ok' : 'miss'); }));
+  }
+  function manualCheck(acct) {
+    const rid = resourceId(acct) || '/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Storage/storageAccounts/' + acct;
+    return h('details', { class: 'adv mt' }, h('summary', null, 'How to check it yourself (Azure portal, Azure CLI, KQL)'),
+      h('ol', { class: 'small', style: { paddingLeft: '18px' } },
+        h('li', null, 'Azure portal: open the storage account, then Monitoring > Diagnostic settings. There is one row for the account (metrics only) and one each for blob, queue, table and file. "Edit setting" shows the categories and the destination workspace.'),
+        h('li', null, 'Azure CLI, in any shell: the settings of the blob service, then of the account.'),
+        h('li', null, 'In the workspace (Logs blade): blob request records of the last 24 hours per category.')),
+      codeBox('az monitor diagnostic-settings list --resource "' + rid + '/blobServices/default" -o table\naz monitor diagnostic-settings list --resource "' + rid + '" -o table', 'Azure CLI'),
+      codeBox('StorageBlobLogs\n| where TimeGenerated > ago(1d)\n| where AccountName =~ "' + acct + '"\n| summarize Records = count(), Latest = max(TimeGenerated) by Category', 'KQL'));
+  }
+  // Whether a set-up step is needed for this account, from the Azure Monitor configuration the tool read.
+  // s: done (already in place), need, info (optional) or unknown (not checked yet); t: the reason.
+  function guideStatus(id, acct) {
+    const mon = acct && S.monitor[acct] ? S.monitor[acct].res : null;
+    const a = mon && mon.account && mon.account.ok ? mon.account : null;
+    const blob = mon ? blobLogSettings(mon) : [];
+    const ws = blob.length ? wsOf(mon, blob[0].workspaceId) : null;
+    const logsOk = !!(ws && ws.logs && ws.logs.ok);
+    const metricsOk = !!(mon && mon.metrics && mon.metrics.ok);
+    const unknown = { s: 'unknown', t: 'Sign in and let the tool read the configuration of the account (top of this page) to see whether this step is needed.' };
+    const az = S.targets.azure;
+    switch (id) {
+      case 'signin': return { s: 'info', t: 'Only for whoever runs the commands below, in their own shell. The tool itself uses your sign-in on this computer and needs none of these commands.' };
+      case 'confirm': return a ? { s: 'done', t: 'The tool read it: ' + [a.kind, a.sku, a.location].filter(Boolean).join(', ') + '.' } : mon ? { s: 'info', t: 'Optional: the account could not be read with this sign-in.' } : unknown;
+      case 'workspace': return ws && ws.name ? { s: 'done', t: 'Workspace ' + ws.name + ' (resource group ' + ws.resourceGroup + ') already receives the blob request logs of ' + acct + '.' } : mon ? { s: 'need', t: 'No Log Analytics workspace receives the blob request logs of ' + acct + ' yet. Skip it if your team reuses an existing workspace.' } : unknown;
+      case 'diag':
+        if (!mon) return unknown;
+        if (!blob.length) return { s: 'need', t: 'No diagnostic setting sends the blob request logs of ' + acct + ' to a workspace, so Azure keeps no record per request: app-driven tests cannot be analysed and tool runs get no request logs.' };
+        return logOn(blob[0], 'StorageDelete') ? { s: 'done', t: 'Setting ' + blob[0].name + ' already sends StorageRead, StorageWrite and StorageDelete to ' + ((ws && ws.name) || 'the workspace') + '.' } : { s: 'need', t: 'Setting ' + blob[0].name + ' sends reads and writes but not StorageDelete: add it, or deletes are not recorded.' };
+      case 'verify': return logsOk ? { s: 'done', t: 'The tool checked it: ' + PL.int(ws.logs.records24h || 0) + ' request records of ' + acct + ' in the last 24 hours, readable with this sign-in.' } : mon ? { s: 'need', t: 'Run it after the diagnostic setting is in place, to see that records arrive.' } : unknown;
+      case 'access':
+        if (!mon) return unknown;
+        return metricsOk && logsOk ? { s: 'done', t: 'This sign-in can read the metrics and the request logs (enough for app-driven tests).' + (az ? ' The container is connected with ' + ({ bearer: 'Microsoft Entra ID', sas: 'a SAS token', sharedkey: 'the access key' }[az.authMode] || az.authMode) + ' for tool-driven tests.' : ' Tool-driven tests also need read access to the container (option A, B or C).') }
+          : { s: 'need', t: (metricsOk ? '' : 'This sign-in cannot read the metrics of the account (Monitoring Reader). ') + (logsOk ? '' : 'This sign-in cannot query the request logs (Log Analytics Reader on the workspace). ') + 'Option D gives both.' };
+      case 'network': return { s: 'info', t: 'Optional: the tool records the same details (DNS, proxy, TCP, TLS, round trip) before every test.' };
+      case 'export': return metricsOk ? { s: 'done', t: 'The tool reads the metrics itself with this sign-in. Only needed on a computer without an Azure sign-in, to import them into a run.' } : { s: 'info', t: 'Only needed when the tool cannot sign in to Azure: your team exports the metrics and you import the JSON into the run.' };
+      case 'kql': return { s: 'info', t: 'Optional: the tool runs these queries itself; they are here for your own analysis in the Logs blade.' };
+      case 'cleanup': return { s: 'info', t: 'Only after the evaluation, and only if the diagnostic setting was created just for it' + (blob.length ? ' (the command uses ' + blob[0].name + ', the setting the tool found)' : '') + '.' };
+      default: return { s: 'info', t: '' };
+    }
+  }
+
+  function monitoringCard(acct, opts) {
+    const card = h('div', { class: 'card mon-card' });
+    const load = async function (force) {
+      if (!S.azure) await refreshAzureStatus();
+      const cached = S.monitor[acct];
+      if (!mayTryAzure()) { draw(cached ? cached.res : null, null, false); return; }
+      if (cached && !force && Date.now() - cached.at < READY_TTL) { draw(cached.res, null, false); return; }
+      draw(cached ? cached.res : null, null, true);
+      try { const res = await monitoring(acct, true); if (card.isConnected) draw(res, null, false); }
+      catch (e) { if (card.isConnected) draw(null, e.message, false); }
+    };
+    const draw = function (res, err, busy) {
+      PL.clear(card);
+      if (res && opts && opts.onResult) Promise.resolve().then(function () { opts.onResult(res); });
+      card.appendChild(h('div', { class: 'card-h' },
+        h('div', null, h('h2', { class: 'h-ico' }, ico('diagnostic-settings', 22), 'Azure Monitor on ' + acct),
+          h('p', { class: 'sub' }, 'Where this storage account sends its metrics and request logs, read from Azure with your sign-in (nothing is changed).')),
+        h('div', { class: 'actions' }, btn('Check again', { cls: 'sm', icon: 'refresh', onclick: function () { return load(true); } }))));
+      if (busy) card.appendChild(h('div', { class: 'progress indet' }, h('div')));
+      if (!res) {
+        card.appendChild(R.note(err ? 'The check failed: ' + err : !mayTryAzure() ? 'Sign in to Azure on this computer (Azure sign-in card, or az login) and the tool reads the configuration itself. Without a sign-in, check it in the portal or with the commands below.' : 'Reading the diagnostic settings of the account and its services\u2026', err ? 'bad' : 'info'));
+        card.appendChild(manualCheck(acct));
+        return;
+      }
+      const a = res.account || {};
+      if (!a.ok) { card.appendChild(R.note((a.error || 'The storage account could not be read with this sign-in.') + ' If the account is in another subscription or tenant than your default sign-in, enter its Subscription ID and Tenant ID under Parameters (or sign in with az login --tenant <tenant ID>), then press Check again.', 'bad')); card.appendChild(manualCheck(acct)); return; }
+      const m = res.metrics || {}, good = blobLogSettings(res), s = S.settings;
+      const rows = [];
+      rows.push([m.ok ? 'ok' : 'bad', 'metrics', 'Azure Monitor metrics', m.ok ? 'On: Azure collects them for every storage account without a setting (1-minute grain, kept 93 days), and your sign-in can read them' + (m.transactionsLastHour !== undefined ? ' (' + PL.int(m.transactionsLastHour) + ' transactions in the last hour).' : '.') : 'Your sign-in cannot read them' + (m.status === 403 ? ' (it needs Monitoring Reader or Reader on the account)' : '') + ': ' + (m.error || '')]);
+      if (good.length) {
+        const st = good[0], w = wsOf(res, st.workspaceId) || {};
+        const del = logOn(st, 'StorageDelete');
+        rows.push([del ? 'ok' : 'warn', 'diagnostic-settings', 'Blob request logs', 'On: setting "' + st.name + '" sends StorageRead, StorageWrite' + (del ? ' and StorageDelete' : ' (StorageDelete is off, so deletes are not logged)') + ' to Log Analytics workspace ' + (w.name || short(st.workspaceId)) + (w.resourceGroup ? ' in resource group ' + w.resourceGroup : '') + (good.length > 1 ? ', and ' + (good.length - 1) + ' more setting(s)' : '') + '.']);
+        const l = w.logs || {};
+        rows.push([l.ok && l.records24h > 0 ? 'ok' : l.ok ? 'warn' : 'bad', 'log-analytics', 'Records in the workspace', !w.customerId ? 'The workspace could not be read: ' + (w.error || 'no access') : l.ok ? (l.records24h > 0 ? PL.int(l.records24h) + ' blob request records of ' + acct + ' in the last 24 hours, the latest ' + ago(l.lastRecordUtc) + '; your sign-in can query them.' : (l.tableMissing ? 'No StorageBlobLogs table yet: no record has arrived in this workspace so far.' : 'No records of ' + acct + ' in the last 24 hours (no traffic, or the setting is new).')) : 'Your sign-in cannot query the workspace' + (l.status === 403 ? ' (it needs Log Analytics Reader on the workspace)' : '') + ': ' + (l.error || '')]);
+      } else rows.push(['bad', 'diagnostic-settings', 'Blob request logs', 'Off: no diagnostic setting sends the blob service\'s StorageRead and StorageWrite logs to a Log Analytics workspace, so Azure keeps no per-request record. Your Azure team can add one with step 4 of the commands on this page (this tool never changes it).']);
+      card.appendChild(h('div', { class: 'mon-checks' }, rows.map(function (r) {
+        return h('div', { class: 'check-row' }, h('i', { class: 'dot ' + r[0] }), ico(r[1], 20), h('div', null, h('b', null, r[2]), h('div', { class: 'small muted' }, r[3])));
+      })));
+      const list = [];
+      (res.scopes || []).forEach(function (sc) {
+        if (!(sc.settings || []).length) list.push({ sc: sc, none: true });
+        else sc.settings.forEach(function (st) { list.push({ sc: sc, st: st }); });
+      });
+      card.appendChild(h('h3', { class: 'mt' }, 'Diagnostic settings'));
+      card.appendChild(h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl mon-tbl' },
+        h('thead', null, h('tr', null, h('th', null, 'Scope'), h('th', null, 'Setting'), h('th', null, 'Logs sent'), h('th', null, 'Metrics sent'), h('th', null, 'Destination'))),
+        h('tbody', null, list.map(function (x) {
+          if (x.none) return h('tr', { class: 'muted' }, h('td', null, h('b', null, SCOPE_LABEL[x.sc.scope] || x.sc.scope)), h('td', { colspan: 4 }, x.sc.error ? 'Could not be read: ' + x.sc.error : 'No diagnostic setting'));
+          const st = x.st;
+          return h('tr', null, h('td', null, h('b', null, SCOPE_LABEL[x.sc.scope] || x.sc.scope)),
+            h('td', null, st.name, st.lastModifiedAt || st.createdAt ? h('div', { class: 'small muted' }, 'changed ' + PL.local(st.lastModifiedAt || st.createdAt, false) + (st.lastModifiedBy || st.createdBy ? ' by ' + (st.lastModifiedBy || st.createdBy) : '')) : null),
+            h('td', null, x.sc.scope === 'account' ? h('span', { class: 'muted small' }, 'none at account level') : catTags(st.logs)),
+            h('td', null, catTags(st.metrics)), h('td', { class: 'small' }, destOf(res, st)));
+        })))));
+      if ((res.workspaces || []).length) {
+        card.appendChild(h('h3', { class: 'mt' }, 'Log Analytics workspaces'));
+        card.appendChild(h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl mon-tbl' },
+          h('thead', null, h('tr', null, h('th', null, 'Workspace'), h('th', null, 'Workspace ID'), h('th', { class: 'num' }, 'Blob records, 24 h'), h('th', null, 'Your access'), h('th', null, ''))),
+          h('tbody', null, res.workspaces.map(function (w) {
+            const l = w.logs || {};
+            const mine = w.customerId && w.customerId === s.workspaceCustomerId;
+            const cats = (l.categories || []).map(function (c) { return c.category.replace(/^Storage/, '') + ' ' + PL.int(c.records); }).join(', ');
+            return h('tr', null,
+              h('td', null, h('b', null, w.name || short(w.id)), mine ? [' ', tag('used by this tool', 'ok')] : null, h('div', { class: 'small muted' }, [w.resourceGroup, w.location, w.retentionDays ? w.retentionDays + ' days retention' : '', w.queryAccess === 'Disabled' ? 'public query access disabled' : ''].filter(Boolean).join(' \u00b7 '))),
+              h('td', { class: 'mono small' }, w.customerId || (w.error ? 'not readable' : '-')),
+              h('td', { class: 'num' }, l.ok ? PL.int(l.records24h || 0) : '-', cats ? h('div', { class: 'small muted' }, cats) : null),
+              h('td', { class: 'small' }, l.ok ? tag('can query', 'ok') : w.customerId ? tag(l.status === 403 ? 'no Log Analytics Reader' : 'cannot query', 'bad') : tag(w.status === 403 ? 'no access' : 'not readable', 'warn')),
+              h('td', { class: 'right' }, w.customerId && !mine ? btn('Use for this tool', { cls: 'sm ghost', onclick: function () { settingsSave({ workspaceCustomerId: w.customerId, workspace: w.name, workspaceResourceGroup: w.resourceGroup }); toast('This tool now reads request logs from ' + w.name, 'ok'); route(); } }) : null));
+          })))));
+      }
+      card.appendChild(h('div', { class: 'ev-foot' }, h('span', { class: 'small muted' }, 'Checked ' + PL.local(res.checkedUtc) + ' \u00b7 ' + (a.kind || '') + ' ' + (a.sku || '') + ' \u00b7 ' + (a.location || '') + ' \u00b7 resource group ' + a.resourceGroup)));
+      card.appendChild(manualCheck(acct));
+    };
+    draw(S.monitor[acct] ? S.monitor[acct].res : null, null, false);
+    load(false);
+    return card;
+  }
 
   async function inspectAzure(runId) {
     const rid = resourceId();
@@ -1343,16 +1623,18 @@
 
   // ---------------------------------------------------------------- collector
   // Seconds after the end of the measurement window. Azure Monitor publishes 1-minute metrics within about 3 minutes;
-  // StorageBlobLogs usually arrive within 5-15 minutes. The second metrics pass picks up late minutes.
-  const M_DUE = [150, 420], L_DUE = [300, 600, 960, 1500];
+  // StorageBlobLogs usually arrive within 5-15 minutes. The second metrics pass picks up late minutes. Captures are analysed
+  // (activity and request rows) on C_DUE; the last pass is 21 minutes after the window, when the logs have settled.
+  const M_DUE = [150, 420], L_DUE = [300, 600, 960, 1500], C_DUE = [180, 420, 780, 1260];
   const COLLECT_KEY = 'perflab.collect';
   function collectSave() { try { sessionStorage.setItem(COLLECT_KEY, JSON.stringify(S.collect)); } catch (e) { } }
   function collectRestore() { try { S.collect = JSON.parse(sessionStorage.getItem(COLLECT_KEY) || '[]') || []; } catch (e) { S.collect = []; } }
   function collectItem(id) { return S.collect.find(function (x) { return x.id === id; }) || null; }
-  function collectQueue(runId, acct) {
+  function allDone(x) { return x.mDone && x.lDone && x.aDone !== false; }
+  function collectQueue(runId, acct, cap) {
     if (!runId || !acct || S.settings.autoEvidence === false) return;
     S.collect = S.collect.filter(function (x) { return x.id !== runId; });
-    S.collect.push({ id: runId, acct: acct, added: Date.now(), end: 0, m: 0, l: 0, mDone: false, lDone: false, rows: 0 });
+    S.collect.push({ id: runId, acct: acct, added: Date.now(), end: 0, m: 0, l: 0, a: 0, mDone: false, lDone: false, aDone: !cap, cap: !!cap, rows: 0 });
     collectSave();
     renderNavStatus();
   }
@@ -1363,8 +1645,12 @@
   function collectText(x) {
     if (!x) return '';
     if (!x.end) return 'Collected automatically when the test has finished.';
-    if (!(x.mDone && x.lDone) && !signedIn()) return 'Waiting for an Azure sign-in to collect the Azure evidence.';
+    if (!allDone(x) && !signedIn()) return 'Waiting for an Azure sign-in to collect the Azure evidence.';
     const mt = x.mDone ? (x.mErr ? 'metrics: ' + x.mErr : 'metrics attached') : (x.mGot ? 'metrics attached, final pass ' : 'metrics ') + dueIn(x.end + M_DUE[x.m] * 1000);
+    if (x.cap) {
+      const at = x.aDone ? (x.aErr ? 'analysis: ' + x.aErr : 'analysis complete (' + PL.int(x.rows) + ' requests)') : (x.aGot ? 'analysed ' + PL.int(x.rows) + ' requests so far, again ' : 'request logs analysed ') + dueIn(x.end + C_DUE[x.a] * 1000);
+      return 'Azure evidence is collected automatically: ' + mt + ' \u00b7 ' + at + '.';
+    }
     const lt = x.lDone ? (x.lErr ? 'request logs: ' + x.lErr : 'request logs attached (' + PL.int(x.rows) + ' records)') : 'request logs ' + dueIn(x.end + L_DUE[x.l] * 1000) + (x.l ? ' (' + PL.int(x.rows) + ' records so far)' : '');
     return 'Azure evidence is collected automatically: ' + mt + ' \u00b7 ' + lt + '.';
   }
@@ -1375,27 +1661,28 @@
     collectBusy = true;
     try {
       const now = Date.now();
-      S.collect = S.collect.filter(function (x) { return !(x.mDone && x.lDone) || now - (x.doneAt || now) < 30 * 60000; });
+      S.collect = S.collect.filter(function (x) { return !allDone(x) || now - (x.doneAt || now) < 30 * 60000; });
       if (S.collect.some(function (x) { return !x.end; })) {
         const runs = await loadRuns();
         S.collect.forEach(function (x) {
           if (x.end) return;
           const r = runs.find(function (y) { return y.summary.runId === x.id; });
-          if (!r) { if (now - x.added > 6 * 3600000) { x.mDone = x.lDone = true; x.doneAt = now; } return; }
+          if (!r) { if (now - x.added > 6 * 3600000) { x.mDone = x.lDone = x.aDone = true; x.doneAt = now; } return; }
           const sm = r.summary, ref = sm.azure || {}, ready = collectReady(x.acct);
           x.end = Date.parse(sm.windowEndUtc || sm.endUtc) || now;
           x.need = sm.requests || 0;
           x.rid = (ready && ready.account.id) || ref.resourceId || resourceId(x.acct);
-          x.ws = (ready && ready.workspace && ready.workspace.receivesLogs && ready.workspace.customerId) || ref.workspaceId || S.settings.workspaceCustomerId || '';
-          if (sm.target && sm.target.kind && sm.target.kind !== 'azure') { x.mDone = x.lDone = true; x.doneAt = now; }
+          x.ws = (x.cap && ref.workspaceId) || (ready && ready.workspace && ready.workspace.receivesLogs && ready.workspace.customerId) || ref.workspaceId || S.settings.workspaceCustomerId || '';
+          if (sm.target && sm.target.kind && sm.target.kind !== 'azure') { x.mDone = x.lDone = x.aDone = true; x.doneAt = now; }
         });
       }
       if (signedIn()) {
         for (const x of S.collect) {
           if (!x.end) continue;
           if (!x.mDone && Date.now() >= x.end + M_DUE[x.m] * 1000) await collectMetrics(x);
-          if (!x.lDone && Date.now() >= x.end + L_DUE[x.l] * 1000) await collectLogs(x);
-          if (x.mDone && x.lDone && !x.doneAt) x.doneAt = Date.now();
+          if (x.cap) { if (!x.aDone && Date.now() >= x.end + C_DUE[x.a] * 1000) await collectActivity(x); }
+          else if (!x.lDone && Date.now() >= x.end + L_DUE[x.l] * 1000) await collectLogs(x);
+          if (allDone(x) && !x.doneAt) x.doneAt = Date.now();
         }
       }
     } catch (e) { }
@@ -1430,6 +1717,24 @@
       if (x.l >= L_DUE.length || (!missing && /\b40[13]\b|Forbidden|InsufficientAccess/i.test(e.message))) { x.lDone = true; x.lErr = missing ? 'no StorageBlobLogs records in the workspace yet' : (e.message.length > 160 ? e.message.substring(0, 160) + '\u2026' : e.message); }
     }
   }
+  // A capture: the activity analysis and the request rows, read again until the logs have settled.
+  async function collectActivity(x) {
+    if (!x.ws) { x.aDone = x.lDone = true; x.aErr = 'no Log Analytics workspace (Azure monitoring set-up shows where the request logs go)'; return; }
+    x.a++;
+    try {
+      const r = await api('POST', '/api/runs/' + encodeURIComponent(x.id) + '/azure-activity', { workspaceId: x.ws });
+      const res = await waitJob(r.jobId);
+      const first = !x.aGot;
+      x.aGot = true;
+      x.rows = res.requests || 0;
+      if (res.settled || res.tableMissing || x.a >= C_DUE.length) x.aDone = true;
+      try { const l = await api('POST', '/api/runs/' + encodeURIComponent(x.id) + '/azure-logs', { workspaceId: x.ws }); await waitJob(l.jobId); } catch (e) { }
+      if (x.aDone) x.lDone = true;
+      evidenceArrived(x, first || x.aDone ? 'Activity of ' + x.id + (x.aDone ? ' analysed: ' : ' analysed so far: ') + PL.int(x.rows) + ' requests' : '');
+    } catch (e) {
+      if (x.a >= C_DUE.length || /\b40[13]\b|Forbidden|InsufficientAccess/i.test(e.message)) { x.aDone = x.lDone = true; x.aErr = e.message.length > 160 ? e.message.substring(0, 160) + '\u2026' : e.message; }
+    }
+  }
   // Re-draw the run's page if it is open, keeping the reader's place.
   function evidenceArrived(x, message) {
     if (message) toast(message, 'ok', 6000);
@@ -1441,7 +1746,7 @@
   // =================================================================== Targets
   PAGES.targets = async function () {
     await loadTargets();
-    view.appendChild(pageHead('Step 2', 'Storage targets', 'Connect the Azure Blob container under test and, for a like-for-like baseline, the existing on-premises storage through a local path, mapped drive or UNC share. Read access is enough: the tool never writes to either. Secrets stay in the memory of the PowerShell process and are never written to disk or reports.', null, 'storage-account'));
+    view.appendChild(pageHead('Step 2', 'Storage targets', 'Connect the Azure Blob container the tool-driven tests read from and, only if you want to compare with today\'s storage, an on-premises folder or share. App-driven tests (step 5) need neither: they only read Azure Monitor. Read access is enough: the tool never writes to either. Secrets stay in the memory of the PowerShell process and are never written to disk or reports.', null, 'storage-account'));
     const grid = h('div', { class: 'grid g2' });
     view.appendChild(grid);
     grid.appendChild(azureTargetCard());
@@ -1498,7 +1803,7 @@
     const card = h('div', { class: 'card' });
     const probeHost = h('div', { class: 'mt' });
     const pathInput = inp(f.fsPath, function (v) { f.fsPath = v; }, { placeholder: '\\\\fileserver\\share\\perftest  or  E:\\PerfTest' });
-    card.appendChild(h('div', { class: 'card-h' }, h('div', { class: 'card-h-ico' }, h('span', { class: 'tx-ico onprem' }, ico('file-share', 24)), h('div', null, h('h2', null, 'On-premises storage (baseline)'), h('p', { class: 'sub' }, 'A folder on the volume or share your servers use today. The tool only reads files there: it never writes, changes or deletes anything.'))), cur ? tag('configured', 'ok') : tag('optional')));
+    card.appendChild(h('div', { class: 'card-h' }, h('div', { class: 'card-h-ico' }, h('span', { class: 'tx-ico onprem' }, ico('file-share', 24)), h('div', null, h('h2', null, 'On-premises storage (baseline)'), h('p', { class: 'sub' }, 'Optional: only to compare Azure with the storage used today. Run the same test type here and on Azure, then compare the two runs in Results & reports. Leave it empty if you only test Azure. The tool only reads files here: it never writes, changes or deletes anything.'))), cur ? tag('configured', 'ok') : tag('optional')));
     card.appendChild(h('div', { class: 'form' },
       field('Folder path', h('div', { style: { display: 'flex', gap: '8px' } }, pathInput, btn('Browse', { icon: 'folder', onclick: function () { return pickFolder(f.fsPath, function (p) { f.fsPath = p; pathInput.value = p; }); } })), 'Choose the files to read on the Test files page (Local / on-premises files). Nothing is created or deleted here.'),
       field('Label', inp(f.label, function (v) { f.label = v; }))));
@@ -1711,6 +2016,7 @@
     try {
       sessionStorage.setItem('perflab.sel', JSON.stringify({ files: Array.from(S.sel.files.values()), blobs: Array.from(S.sel.blobs.values()) }));
     } catch (e) { }
+    renderNavDone();
   }
   function restoreSel() {
     try {
@@ -1767,7 +2073,7 @@
     TYPE_FIELDS.forEach(function (k) { rf[k] = RUN_DEFAULTS[k]; });
     // Sweeps run one iteration per setting; waiting for each minute boundary would add up to a minute per setting.
     rf.align = type !== 'SINGLE' && !SWEEPS[type];
-    if (type === 'TC3') rf.concurrency = 1;
+    if (type === 'MULTI') rf.concurrency = 1;
     else if (type === 'SINGLE') { rf.concurrency = 1; rf.iterations = 5; }
     else if (type === 'THR') { rf.concurrency = 8; rf.rangeThresholdMiB = 64; rf.rangeParallel = 8; }
     else if (type === 'IOPSCALE') rf.durationSec = 15;
@@ -1782,10 +2088,10 @@
     const total = function (list) { return PL.bytes(PL.sum(list, function (f) { return f.size || 0; })); };
     let vus = [], mode = 'files', err = null, label = '';
     if (!src.length) err = isFs ? 'Select the files on the on-premises share to read (Test files > On-premises files).' : 'Select the blobs to read (Test files > Blobs in Azure).';
-    if (rf.type === 'TC2' || rf.type === 'THR' || rf.type === 'SCALE') {
+    if (rf.type === 'BULK' || rf.type === 'THR' || rf.type === 'SCALE') {
       vus = [{ name: 'User 1', concurrency: rf.concurrency, items: src.map(down) }];
       label = src.length + ' files, ' + total(src);
-    } else if (rf.type === 'TC3') {
+    } else if (rf.type === 'MULTI') {
       const readers = rf.vus.filter(function (v) { return v.role !== 'large'; }).length || 1;
       const largest = src.slice().sort(function (a, b) { return (b.size || 0) - (a.size || 0); })[0];
       let k = 0;
@@ -1795,7 +2101,7 @@
         else { const mine = k++; items = src.filter(function (f, j) { return j % readers === mine; }).map(down); }
         return { name: 'User ' + (i + 1) + ' (' + (v.role === 'large' ? 'large document' : 'downloads') + ')', concurrency: v.concurrency || 1, items: items };
       }).filter(function (v) { return v.items.length; });
-      if (!err && vus.length < 2) err = 'TC3 needs at least two users with work: select two or more ' + (isFs ? 'files' : 'blobs') + ', or add a "Large document" user.';
+      if (!err && vus.length < 2) err = 'The concurrent users test needs at least two users with work: select two or more ' + (isFs ? 'files' : 'blobs') + ', or add a "Large document" user.';
       label = vus.length + ' users';
     } else if (rf.type === 'SINGLE') {
       const pick = src.find(function (f) { return (f.path || f.name) === rf.singleFile; }) || src[0];
@@ -1814,7 +2120,7 @@
     if (swd && levels.length < 2) err = err || 'Enter at least two different settings to compare, separated by commas (for example 1, 2, 4, 8).';
     const t = TYPES.find(function (x) { return x.id === rf.type; }) || TYPES[0];
     const plan = {
-      name: rf.name || (t.tc + ' - ' + t.title + (isFs ? ' (on-prem)' : '') + (swd && levels.length ? ' - ' + levels.join(', ') + ' ' + swd.unit : '') + (label ? ' - ' + label : '')), testCase: t.tc, description: t.text, target: rf.target, mode: mode,
+      name: rf.name || (t.title + (isFs ? ' (on-prem)' : '') + (swd && levels.length ? ' - ' + levels.join(', ') + ' ' + swd.unit : '') + (label ? ' - ' + label : '')), testCase: t.tc, description: t.text, target: rf.target, mode: mode,
       vus: vus, iterations: swd ? levels.length : rf.iterations, pauseSec: rf.pauseSec, align: rf.align, warmup: rf.warmup,
       rangeThresholdMiB: rf.rangeThresholdMiB, rangeMiB: rf.rangeMiB, rangeParallel: rf.rangeParallel, retries: rf.retries,
       timeoutSec: rf.timeoutSec, verify: rf.verify, durationSec: rf.durationSec, objectKiB: rf.objectKiB, concurrency: rf.iopsConcurrency,
@@ -1840,7 +2146,7 @@
         h('span', { class: 'tc' }, tag(t.tc, rf.type === t.id ? 'info' : '')), h('b', null, t.title), h('span', null, t.text));
     };
 
-    left.appendChild(h('div', { class: 'card' }, h('div', { class: 'card-h' }, h('div', null, h('h2', null, 'Test type'), h('p', { class: 'sub' }, 'TC2 and TC3 cover the usual document workloads; the others give the throughput, latency and IOPS figures to compare with on-premises storage. Advanced tests repeat one read workload at several settings and recommend the best one.')),
+    left.appendChild(h('div', { class: 'card' }, h('div', { class: 'card-h' }, h('div', null, h('h2', null, 'Test type'), h('p', { class: 'sub' }, 'Bulk retrieval and concurrent users cover the usual document workloads; the others give the throughput, latency and IOPS figures to compare with on-premises storage. Advanced tests repeat one read workload at several settings and recommend the best one.')),
       h('div', { class: 'seg' }, [['azure', 'Azure Blob', 'storage-account'], ['fs', 'On-premises (file share)', 'file-share']].map(function (o) {
         return h('button', { type: 'button', class: rf.target === o[0] ? 'active' : '', onclick: function () { rf.target = o[0]; rerender(); } }, ico(o[2], 16), o[1]);
       }))),
@@ -1858,7 +2164,7 @@
     scope.appendChild(h('div', { class: 'mt' }, h('b', null, src.length + ' ' + (isFs ? 'file(s)' : 'blob(s)') + ' selected to read'), ' \u00b7 ' + PL.bytes(PL.sum(src, function (x) { return x.size || 0; })), ' \u00b7 ', h('a', { href: '#/data' }, 'change selection')));
     if (isFs) scope.appendChild(h('p', { class: 'small muted' }, 'For the on-premises baseline, select files that already exist on the share (Test files > On-premises files). They are only read.'));
     if (rf.type === 'SINGLE' && src.length) scope.appendChild(field('File', sel(src.map(function (x) { return [x.path || x.name, x.name ? short(x.name) + ' (' + PL.bytes(x.size) + ')' : x.path]; }), rf.singleFile, function (v) { rf.singleFile = v; }), null, 'mt'));
-    if (rf.type === 'TC3') {
+    if (rf.type === 'MULTI') {
       scope.appendChild(h('p', { class: 'small muted' }, 'Each user works through its own list one download at a time (like a person), and all users run at the same time. The selected ' + (isFs ? 'files' : 'blobs') + ' are shared out between the "Downloads" users; a "Large document" user reads the largest selected one.'));
       const tbl = h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'User'), h('th', null, 'Role'), h('th', null, 'Parallel transfers'), h('th', null, ''))));
       const tb = h('tbody');
@@ -1906,7 +2212,7 @@
     left.appendChild(scope);
 
     const params = h('div', { class: 'card' }, h('h2', null, 'Parameters'));
-    const showFilesParams = ['TC2', 'THR', 'SINGLE'].indexOf(rf.type) >= 0;
+    const showFilesParams = ['BULK', 'THR', 'SINGLE'].indexOf(rf.type) >= 0;
     const isSweep = !!SWEEPS[rf.type];
     params.appendChild(h('div', { class: 'form cols3' },
       showFilesParams ? field('Parallel transfers', num(rf.concurrency, function (v) { rf.concurrency = v; }, 1, 256), 'Files read at once (batch behaviour of the application)') : null,
@@ -1933,22 +2239,29 @@
         field('Client location', inp(rf.clientLocation, function (v) { rf.clientLocation = v; }, { placeholder: 'e.g. Data centre 1 - application server' })),
         field('Notes', h('textarea', { oninput: function (e) { rf.notes = e.target.value; } }, rf.notes)))));
     const startCard = h('div', { class: 'card' });
-    const res = buildPlan();
-    if (res.err) startCard.appendChild(R.note(res.err, 'warn'));
-    const vus = res.plan.vus || [];
-    const tt = targetsText();
-    startCard.appendChild(R.kv([
-      ['Test', res.plan.testCase + ' \u00b7 ' + res.plan.mode + (res.sweep ? ' \u00b7 sweep' : '')],
-      ['Settings tested', res.sweep ? (res.levels.length ? res.levels.join(', ') + ' ' + res.sweep.unit : '-') : null],
-      ['Transfers', res.plan.mode === 'files' ? PL.int(PL.sum(vus, function (v) { return v.items.length; }) * res.plan.iterations) : '-'],
-      ['Users', vus.length ? vus.map(function (v) { return v.name + ': ' + v.items.length + (res.sweep && res.sweep.sweep === 'concurrency' ? ' files' : ' x ' + v.concurrency + ' parallel'); }).join('; ') : '-'],
-      ['Iterations', res.plan.iterations + (res.plan.align ? ', minute-aligned' : '')],
-      ['Measurement', res.plan.mode === 'iops' ? 'about ' + PL.dur(res.plan.iterations * (Number(res.plan.durationSec) || 0) * 1000) + ' plus set-up' : null]
-    ]));
-    startCard.appendChild(h('div', { class: 'target-box' + (tt ? '' : ' empty') },
-      h('div', { class: 'target-box-h' }, h('b', null, 'Acceptance targets'), h('button', { type: 'button', class: 'btn ghost sm', onclick: function () { openSettings('planning'); } }, tt ? 'Edit' : 'Add')),
-      h('div', { class: 'small' + (tt ? '' : ' muted') }, tt || 'None set. Add them to get Pass / Fail in the report.')));
-    startCard.appendChild(btn('Start test', { cls: 'primary lg mt', icon: 'play', disabled: !!res.err || !tgt, onclick: startRun }));
+    // The summary follows every change of the form (iterations, alignment, parallelism...), not only the first render.
+    const drawStart = function () {
+      PL.clear(startCard);
+      const res = buildPlan();
+      if (res.err) startCard.appendChild(R.note(res.err, 'warn'));
+      const vus = res.plan.vus || [];
+      const tt = targetsText();
+      startCard.appendChild(R.kv([
+        ['Test', (TYPES.find(function (x) { return x.tc === res.plan.testCase; }) || { title: res.plan.testCase }).title + ' \u00b7 ' + res.plan.mode + (res.sweep ? ' \u00b7 sweep' : '')],
+        ['Settings tested', res.sweep ? (res.levels.length ? res.levels.join(', ') + ' ' + res.sweep.unit : '-') : null],
+        ['Transfers', res.plan.mode === 'files' ? PL.int(PL.sum(vus, function (v) { return v.items.length; }) * res.plan.iterations) : '-'],
+        ['Users', vus.length ? vus.map(function (v) { return v.name + ': ' + v.items.length + (res.sweep && res.sweep.sweep === 'concurrency' ? ' files' : ' x ' + v.concurrency + ' parallel'); }).join('; ') : '-'],
+        ['Iterations', res.plan.iterations + (res.plan.align ? ', minute-aligned' : '')],
+        ['Measurement', res.plan.mode === 'iops' ? 'about ' + PL.dur(res.plan.iterations * (Number(res.plan.durationSec) || 0) * 1000) + ' plus set-up' : null]
+      ]));
+      startCard.appendChild(h('div', { class: 'target-box' + (tt ? '' : ' empty') },
+        h('div', { class: 'target-box-h' }, h('b', null, 'Acceptance targets'), h('button', { type: 'button', class: 'btn ghost sm', onclick: function () { openSettings('planning'); } }, tt ? 'Edit' : 'Add')),
+        h('div', { class: 'small' + (tt ? '' : ' muted') }, tt || 'None set. Add them to get Pass / Fail in the report.')));
+      startCard.appendChild(btn('Start test', { cls: 'primary lg mt', icon: 'play', disabled: !!res.err || !tgt, onclick: startRun }));
+    };
+    drawStart();
+    left.addEventListener('input', function () { clearTimeout(S._rfT); S._rfT = setTimeout(function () { if (startCard.isConnected) drawStart(); }, 150); });
+    left.addEventListener('change', function () { if (startCard.isConnected) drawStart(); });
     if (!isFs && tgt) right.appendChild(evidenceCard(tgt.accountName));
     right.appendChild(startCard);
   }
@@ -2073,19 +2386,368 @@
     S.timers.push(setInterval(poll, 800));
   }
 
+  // =================================================================== Application tests: activity capture
+  // The application under test makes the requests; the tool reads what Azure recorded for a time window (Azure Monitor
+  // metrics and the StorageBlobLogs request logs) and analyses it. It sends nothing to the storage account, so it can
+  // run on any computer with an Azure sign-in that may read the metrics and the workspace.
+  function appTestsTitle() { return 'App-driven tests'; }
+  function appTabs(active) {
+    return h('div', { class: 'tabs' },
+      h('a', { class: 'tab' + (active === 'capture' ? ' active' : ''), href: '#/capture' }, ico('monitor', 16), 'Activity capture'),
+      h('a', { class: 'tab' + (active === 'recorder' ? ' active' : ''), href: '#/recorder' }, ico('recorder', 16), 'Recorder (key presses)'));
+  }
+  function capDefaults() {
+    const s = S.settings, f = s.capFilter || {};
+    return {
+      name: '', subTests: R.CAP_SUBS.slice(), operator: s.operator || '', clientLocation: s.capLocation || '', notes: '',
+      account: s.account || (S.targets.azure && S.targets.azure.accountName) || '', mode: 'live', from: '', to: '',
+      filter: { ips: Array.isArray(f.ips) ? f.ips.join(', ') : (f.ips || ''), userAgent: f.userAgent || '', identity: f.identity || '', authType: f.authType || '', container: f.container || '', prefix: f.prefix || '', excludeTool: f.excludeTool !== false }
+    };
+  }
+  function capFromRun(run) {
+    const F = capDefaults(), f = run.filter || {};
+    F.name = (run.name || '') + ' (again)';
+    F.subTests = R.capSubTests(run);
+    F.account = (run.target && run.target.accountName) || F.account;
+    F.mode = 'window';
+    F.from = PL.toZonedInput(Date.parse(run.startUtc));
+    F.to = PL.toZonedInput(Math.ceil(Date.parse(run.endUtc) / 1000) * 1000);
+    F.filter = { ips: (f.ips || []).join(', '), userAgent: f.userAgent || '', identity: f.identity || '', authType: f.authType || '', container: f.container || '', prefix: f.prefix || '', excludeTool: f.excludeTool !== false };
+    F.operator = run.operator || F.operator;
+    F.clientLocation = run.clientLocation || F.clientLocation;
+    F.notes = run.notes || '';
+    return F;
+  }
+  function capAccount(F) { return String(F.account || '').trim().toLowerCase(); }
+  function capBody(F) {
+    const acct = capAccount(F), subs = F.subTests || [];
+    return {
+      name: F.name || (R.capSubTitle(subs) + ' - app-driven test'), testCase: subs.length === 1 ? subs[0] : 'MIX', subTests: subs, accountName: acct, resourceId: resourceId(acct), workspaceId: S.settings.workspaceCustomerId || '',
+      filter: F.filter, operator: F.operator, clientLocation: F.clientLocation, notes: F.notes, customer: S.settings.customer || '', application: appName(), plan: planExtras()
+    };
+  }
+  async function capGate(F) {
+    const acct = capAccount(F);
+    if (!(F.subTests || []).length) throw new Error('Tick at least one sub-test: what the application does in this window.');
+    if (!/^[a-z0-9]{3,24}$/.test(acct)) throw new Error('Enter the name of the storage account the application uses.');
+    const problems = [];
+    if (!signedIn()) problems.push('You are not signed in to Azure on this computer: the capture is saved, but it can only be analysed after you sign in (az login).');
+    if (!S.settings.workspaceCustomerId) problems.push('No Log Analytics workspace is known yet: Azure monitoring set-up shows where the request logs of ' + acct + ' go.');
+    if (!problems.length) return true;
+    return confirmBox('Before you capture', problems.join(' '), 'Continue');
+  }
+  function capSaveDefaults(F) { settingsSave({ capFilter: F.filter, capLocation: F.clientLocation, operator: F.operator, account: S.settings.account || capAccount(F) }); }
+
+  function subTestPicker(F) {
+    const card = h('div', { class: 'card' });
+    const draw = function () {
+      PL.clear(card);
+      const all = F.subTests.length === R.CAP_SUBS.length;
+      card.appendChild(h('div', { class: 'card-h' },
+        h('div', null, h('h2', null, 'Sub-tests: what the application does in this window'),
+          h('p', { class: 'sub' }, 'Tick what the testers will do in the application during the window. The report gives a result for each ticked sub-test, from the requests Azure logged, next to the overall picture. Tick one per capture to report each test on its own, or several (or all) to evaluate everything the application does in one window.')),
+        h('div', { class: 'actions' },
+          btn('All', { cls: 'sm' + (all ? ' primary' : ''), title: 'Tick every sub-test', onclick: function () { F.subTests = R.CAP_SUBS.slice(); draw(); } }),
+          btn('None', { cls: 'sm ghost', title: 'Untick every sub-test', onclick: function () { F.subTests = []; draw(); } }))));
+      const grid = h('div', { class: 'subtests' });
+      R.CAP_SUBS.forEach(function (k) {
+        const t = R.TC_CAP[k], on = F.subTests.indexOf(k) >= 0;
+        const box = h('input', { type: 'checkbox', checked: on ? true : null, 'data-sub': k });
+        box.addEventListener('change', function () { F.subTests = R.CAP_SUBS.filter(function (x) { return x === k ? box.checked : F.subTests.indexOf(x) >= 0; }); draw(); });
+        grid.appendChild(h('label', { class: 'subtest' + (on ? ' on' : '') }, box, h('span', { class: 'st-ico' }, ico(t.icon, 26)),
+          h('span', { class: 'st-body' }, h('b', null, t.title), h('span', { class: 'st-text' }, t.text + ' ' + t.example), h('span', { class: 'st-metrics' }, 'Measures: ' + t.metrics.join(', ')))));
+      });
+      card.appendChild(grid);
+      card.appendChild(h('p', { class: 'small mt ' + (F.subTests.length ? 'muted' : 'bad-t') }, F.subTests.length ? F.subTests.length + ' of ' + R.CAP_SUBS.length + ' ticked. Every capture also reports reliability, the callers, activity over time and Azure Monitor evidence.' : 'Tick at least one sub-test.'));
+    };
+    draw();
+    return card;
+  }
+
+  PAGES.capture = async function () {
+    const st = await api('GET', '/api/capture/status');
+    if (st.active) { renderCaptureLive(st); return; }
+    const F = S.capForm = S.capForm || capDefaults();
+    if (!Array.isArray(F.subTests)) F.subTests = R.CAP_SUBS.slice();
+    const app = 'the application';
+    view.appendChild(appTabs('capture'));
+    view.appendChild(pageHead('Step 5', appTestsTitle() + ': activity capture', 'Your application makes the requests: testers use it as usual (upload, retrieve, search, delete) while Azure records every request on the storage account. Tick the sub-tests the testers will do, start and stop a capture here (or enter the time window afterwards), and the tool reads Azure Monitor and the StorageBlobLogs request logs for the window: one result per sub-test, plus uploads, downloads, requests per second, concurrency, response times and errors. It sends nothing to the storage account.', null, 'monitor'));
+    const grid = h('div', { class: 'grid g-side' });
+    view.appendChild(grid);
+    const left = h('div', { class: 'stack' }), right = h('div', { class: 'stack' });
+    grid.appendChild(left); grid.appendChild(right);
+
+    left.appendChild(subTestPicker(F));
+    left.appendChild(h('div', { class: 'card' }, h('h2', null, 'The test'),
+      h('div', { class: 'form cols2' },
+        field('Name', inp(F.name, function (v) { F.name = v; }, { placeholder: 'e.g. Bulk upload of 50 documents' }), null, 'span2'),
+        field('Operator', inp(F.operator, function (v) { F.operator = v; })),
+        field('Where the application runs', inp(F.clientLocation, function (v) { F.clientLocation = v; }, { placeholder: 'e.g. application server in Azure, Qatar Central' })),
+        field('Notes', h('textarea', { rows: 2, oninput: function (e) { F.notes = e.target.value; } }, F.notes), null, 'span2'))));
+
+    const ws = S.settings.workspaceCustomerId;
+    left.appendChild(h('div', { class: 'card' }, h('h2', null, 'Storage account and request logs'),
+      h('div', { class: 'form cols2' },
+        field('Storage account', inp(F.account, function (v) { F.account = v; }, { placeholder: 'the account the application uses' }), 'Only its name: the tool reads its metrics and logs, never its data'),
+        field('Log Analytics workspace', h('div', { class: 'ws-line' }, ws ? [h('b', null, S.settings.workspace || 'Workspace'), h('div', { class: 'small muted mono' }, ws)] : h('span', { class: 'muted' }, 'not known yet')),
+          h('span', null, h('a', { href: '#/setup' }, 'Azure monitoring set-up'), ' finds it from the diagnostic setting')))));
+
+    const fl = F.filter;
+    left.appendChild(h('div', { class: 'card' }, h('h2', null, 'Which requests are the application\'s'),
+      h('p', { class: 'sub' }, 'Leave the fields empty to count every caller of the account. On a shared account, filter on the application servers: their IP address as Azure sees it, or their identity. "Find activity" lists the callers.'),
+      h('div', { class: 'form cols2' },
+        field('Caller IP addresses', inp(fl.ips, function (v) { fl.ips = v; }, { placeholder: 'e.g. 10.20.1.4, 10.20.1.5 - or 10.20.1. - or 10.20.0.0/16' }), 'A private address with a private endpoint, otherwise the public or NAT address', 'span2'),
+        field('Identity', inp(fl.identity, function (v) { fl.identity = v; }, { placeholder: 'object ID, application ID or user principal name' }), 'Managed identity or service principal of the application'),
+        field('Authentication', sel([['', 'Any'], ['OAuth', 'Microsoft Entra ID (OAuth)'], ['AccountKey', 'Access key'], ['SAS', 'SAS token'], ['Anonymous', 'Anonymous']], fl.authType, function (v) { fl.authType = v; })),
+        field('User agent contains', inp(fl.userAgent, function (v) { fl.userAgent = v; }, { placeholder: 'e.g. azsdk-net-Storage.Blobs' })),
+        field('Container', inp(fl.container, function (v) { fl.container = v; }, { placeholder: 'every container' })),
+        field('Blob path starts with', inp(fl.prefix, function (v) { fl.prefix = v; }, { placeholder: 'e.g. documents/2026/' }), 'Inside the container', 'span2')),
+      chk('Leave out this tool\'s own requests', fl.excludeTool !== false, function (v) { fl.excludeTool = v; }, 'The tool\'s own tests send a plab- client request ID')));
+
+    const winBox = h('div');
+    const drawWin = function () {
+      PL.clear(winBox);
+      winBox.appendChild(h('div', { class: 'seg' }, [['live', 'Live: start now'], ['window', 'Time window']].map(function (m) {
+        return h('button', { type: 'button', class: F.mode === m[0] ? 'active' : '', onclick: function () { F.mode = m[0]; drawWin(); } }, m[1]);
+      })));
+      if (F.mode === 'live') {
+        winBox.appendChild(h('p', { class: 'small muted mt' }, 'Start just before the testers begin, add markers while they work (for example "Upload started"), and stop when ' + app + ' has finished, including any background job that writes to Azure. The window runs from Start to Stop, corrected to UTC with an SNTP clock check.'));
+        winBox.appendChild(h('div', { class: 'actions mt' }, btn('Start capture', { cls: 'primary lg', icon: 'play', onclick: async function () {
+          if (!(await capGate(F))) return;
+          capSaveDefaults(F);
+          await api('POST', '/api/capture/start', capBody(F));
+          toast('Capture started: run the test in ' + app + ' now', 'ok', 6000);
+          route();
+        } })));
+        return;
+      }
+      const utcText = h('div', { class: 'small muted' });
+      const showUtc = function () {
+        const a = PL.fromZonedInput(F.from), b = PL.fromZonedInput(F.to);
+        utcText.textContent = isNaN(a) || isNaN(b) ? 'Times are in ' + PL.tzShort(new Date()) + '.' : 'UTC ' + PL.utc(new Date(a).toISOString()) + ' to ' + PL.utc(new Date(b).toISOString()) + ' \u00b7 ' + (b > a ? PL.dur(b - a) : 'the end must be after the start');
+      };
+      const quick = function (min) { const end = Math.floor(Date.now() / 60000) * 60000; F.to = PL.toZonedInput(end); F.from = PL.toZonedInput(end - min * 60000); drawWin(); };
+      winBox.appendChild(h('div', { class: 'form cols2 mt' },
+        field('Start (' + PL.timeZone + ')', inp(F.from, function (v) { F.from = v; showUtc(); }, { type: 'datetime-local', step: 1 })),
+        field('End (' + PL.timeZone + ')', inp(F.to, function (v) { F.to = v; showUtc(); }, { type: 'datetime-local', step: 1 }))));
+      winBox.appendChild(utcText);
+      showUtc();
+      winBox.appendChild(h('div', { class: 'actions mt' }, h('span', { class: 'small muted' }, 'The last'), [15, 30, 60, 180].map(function (m) { return btn(m < 60 ? m + ' minutes' : (m / 60) + (m === 60 ? ' hour' : ' hours'), { cls: 'sm ghost', onclick: function () { quick(m); } }); })));
+      winBox.appendChild(h('p', { class: 'small muted' }, 'Use the times of the test plan or of ' + app + '\'s own log with a minute of margin on each side, or pick a busy period under "Find activity". At most 24 hours per capture.'));
+      winBox.appendChild(h('div', { class: 'actions mt' }, btn('Analyse this window', { cls: 'primary lg', icon: 'check', onclick: async function () {
+        const a = PL.fromZonedInput(F.from), b = PL.fromZonedInput(F.to);
+        if (isNaN(a) || isNaN(b)) throw new Error('Enter the start and the end of the window.');
+        if (!(await capGate(F))) return;
+        capSaveDefaults(F);
+        const body = capBody(F);
+        body.fromUtc = new Date(a).toISOString();
+        body.toUtc = new Date(b).toISOString();
+        const r = await api('POST', '/api/capture/create', body);
+        collectQueue(r.runId, body.accountName, true);
+        collectTick();
+        S.capForm = null;
+        toast('Capture saved: analysing the window', 'ok');
+        location.hash = '#/results/' + encodeURIComponent(r.runId);
+      } })));
+    };
+    left.appendChild(h('div', { class: 'card' }, h('h2', null, 'The window'), winBox));
+    drawWin();
+
+    const acct = capAccount(F);
+    if (/^[a-z0-9]{3,24}$/.test(acct)) right.appendChild(evidenceCard(acct, { compact: true }));
+    right.appendChild(findActivityCard(F));
+    right.appendChild(h('div', { class: 'card' }, h('h2', null, 'Where to run it, and what it needs'),
+      h('ul', { class: 'small about-ul' },
+        h('li', null, h('b', null, 'Any computer. '), 'A capture reads Azure Resource Manager, Azure Monitor and Log Analytics over HTTPS and never connects to the storage account, so it does not need to run on the application server, and where it runs does not change the results.'),
+        h('li', null, h('b', null, 'Permissions: '), 'Monitoring Reader (or Reader) on the storage account and Log Analytics Reader on the workspace. No access key, SAS or data access.'),
+        h('li', null, h('b', null, 'Request logs: '), 'a diagnostic setting on the blob service sends StorageRead, StorageWrite and StorageDelete to Log Analytics (Azure monitoring set-up shows it). Requests made before it existed are not logged.'),
+        h('li', null, h('b', null, 'Timing: '), 'Azure publishes the logs 2 to 15 minutes after each request. While the tool is open it analyses a window about 3, 7, 13 and 21 minutes after the window ends.'),
+        h('li', null, h('b', null, 'The tool\'s own tests '), '(step 4) send real requests, so run those from the computer whose network path you want to measure: the application server, or an on-premises server for the comparison with today\'s storage.'))));
+  };
+
+  // Busy periods in the scan: minutes with at least 5% of the busiest minute's requests, gaps of up to two bins joined.
+  function activePeriods(rows, step) {
+    const list = rows.map(function (r) { return { t: Date.parse(r.T), n: r.Requests || 0, up: r.Uploads || 0, down: r.Downloads || 0, failed: r.Failed || 0, bin: r.BytesIn || 0, bout: r.BytesOut || 0 }; }).sort(function (a, b) { return a.t - b.t; });
+    if (!list.length) return [];
+    const thr = Math.max(1, Math.ceil(0.05 * Math.max.apply(null, list.map(function (r) { return r.n; }))));
+    const out = [];
+    let cur = null;
+    list.forEach(function (r) {
+      if (r.n < thr) return;
+      if (cur && r.t - cur.last <= 3 * step) { cur.last = r.t; cur.n += r.n; cur.up += r.up; cur.down += r.down; cur.failed += r.failed; cur.bin += r.bin; cur.bout += r.bout; }
+      else { cur = { start: r.t, last: r.t, n: r.n, up: r.up, down: r.down, failed: r.failed, bin: r.bin, bout: r.bout }; out.push(cur); }
+    });
+    out.forEach(function (p) { p.end = p.last + step; });
+    return out.reverse().slice(0, 12);
+  }
+
+  function findActivityCard(F) {
+    const sc = S.scan = S.scan || { hours: 6, res: null };
+    const card = h('div', { class: 'card' });
+    const draw = function () {
+      PL.clear(card);
+      card.appendChild(h('div', { class: 'card-h' }, h('div', null, h('h2', { class: 'h-ico' }, ico('log-analytics', 22), 'Find activity'), h('p', { class: 'sub' }, 'When the account was busy, and who called it, from the request logs (same filter). Pick a period to analyse it, or a caller to filter on.'))));
+      card.appendChild(h('div', { class: 'actions' }, h('span', { class: 'small muted' }, 'Look back'),
+        sel([[1, '1 hour'], [3, '3 hours'], [6, '6 hours'], [24, '24 hours'], [72, '3 days'], [168, '7 days']], sc.hours, function (v) { sc.hours = Number(v); }),
+        btn('Find activity', { cls: 'sm primary', icon: 'search', onclick: async function () {
+          const ws = S.settings.workspaceCustomerId, acct = capAccount(F);
+          if (!/^[a-z0-9]{3,24}$/.test(acct)) throw new Error('Enter the storage account first.');
+          if (!ws) throw new Error('No Log Analytics workspace yet: check where the request logs go on the Azure monitoring set-up page.');
+          const r = await api('POST', '/api/azure/activity-scan', { accountName: acct, workspaceId: ws, hours: sc.hours, filter: F.filter });
+          sc.res = await waitJob(r.jobId);
+          sc.acct = acct;
+          draw();
+        } })));
+      const res = sc.res;
+      if (!res) return;
+      if (res.tableMissing) { card.appendChild(R.note('The workspace has no StorageBlobLogs table: request logs of this account have never arrived there.', 'warn')); return; }
+      const step = (res.binMinutes || 1) * 60000;
+      const rows = PL.tableRows(res.series);
+      const by = {};
+      rows.forEach(function (r) { by[Date.parse(r.T)] = r; });
+      const t0 = Math.floor(Date.parse(res.from) / step) * step, t1 = Date.parse(res.to);
+      const filled = [];
+      for (let t = t0; t <= t1; t += step) filled.push(by[t] || { T: new Date(t).toISOString(), Requests: 0, Uploads: 0, Downloads: 0, Lookups: 0, Changes: 0 });
+      const total = PL.sum(rows, function (r) { return r.Requests || 0; });
+      const scope = PL.tableRows(res.scope)[0] || {};
+      const others = (scope.All || 0) - total;
+      card.appendChild(h('p', { class: 'small' }, h('b', null, PL.int(total) + ' matching requests'), ' on ' + sc.acct + ', ' + periodText(Date.parse(res.from), Date.parse(res.to)) + (others > 0 ? ' (' + PL.int(scope.All) + ' from every caller' + (scope.Tool ? ', ' + PL.int(scope.Tool) + ' of them this tool' : '') + ')' : '') + '.'));
+      const ch = h('div', { class: 'rpt-chart' });
+      card.appendChild(h('div', { class: 'rpt' }, ch));
+      const per = function (key) { return filled.map(function (r) { return [Date.parse(r.T) + step / 2, r[key] || 0]; }); };
+      requestAnimationFrame(function () {
+        PLC.line(ch, { series: [
+          { name: 'Uploads', color: R.CAP_KIND.Upload.color, points: per('Uploads') },
+          { name: 'Downloads', color: R.CAP_KIND.Download.color, points: per('Downloads') },
+          { name: 'Listing and properties', color: R.CAP_KIND.Lookup.color, points: per('Lookups') },
+          { name: 'Other changes and deletes', color: R.CAP_KIND.Change.color, points: per('Changes') }
+        ].filter(function (s) { return s.points.some(function (p) { return p[1] > 0; }); }), x: { type: 'time', label: 'UTC' }, height: 180, y: { integer: true, format: function (v) { return PL.int(v); }, label: 'requests per ' + (res.binMinutes === 1 ? 'minute' : res.binMinutes + ' min') }, empty: 'No requests in this range' });
+      });
+      const periods = activePeriods(rows, step);
+      card.appendChild(h('h3', { class: 'mt' }, 'Busy periods'));
+      if (!periods.length) card.appendChild(h('p', { class: 'small muted' }, 'No requests in this range.'));
+      periods.forEach(function (p) {
+        card.appendChild(h('div', { class: 'cap-period' },
+          h('div', null, h('b', null, periodText(p.start, p.end)),
+            h('div', { class: 'small muted' }, PL.int(p.n) + ' requests' + (p.up ? ' \u00b7 ' + PL.int(p.up) + ' uploads' : '') + (p.down ? ' \u00b7 ' + PL.int(p.down) + ' downloads' : '') + ' \u00b7 ' + PL.bytes(p.bin) + ' in, ' + PL.bytes(p.bout) + ' out' + (p.failed ? ' \u00b7 ' + PL.int(p.failed) + ' failed' : ''))),
+          btn('Use this window', { cls: 'sm', title: 'Copy this period, with a minute of margin on each side, into the time window', onclick: function () { F.mode = 'window'; F.from = PL.toZonedInput(p.start - 60000); F.to = PL.toZonedInput(p.end + 60000); route(); } })));
+      });
+      const callers = PL.tableRows(res.callers);
+      if (callers.length) {
+        card.appendChild(h('h3', { class: 'mt' }, 'Callers'));
+        callers.slice(0, 12).forEach(function (c) {
+          const who = [c.UserAgent, c.Upn || (c.AppId ? 'app ' + c.AppId : c.ObjectId ? 'object ' + c.ObjectId : ''), c.AuthenticationType].filter(Boolean).join(' \u00b7 ');
+          card.appendChild(h('div', { class: 'cap-period' },
+            h('div', { style: { minWidth: '0' } }, h('b', { class: 'mono' }, c.Ip || 'no IP address'), h('span', { class: 'small muted' }, ' \u00b7 ' + PL.int(c.Requests) + ' requests'),
+              h('div', { class: 'small muted cap-who', title: who + (c.Ops ? '\n' + c.Ops : '') }, who || '-')),
+            c.Ip ? btn('Filter', { cls: 'sm ghost', title: 'Count only the requests from ' + c.Ip, onclick: function () { F.filter.ips = c.Ip; route(); } }) : null));
+        });
+      }
+    };
+    draw();
+    return card;
+  }
+  // "01 Dec 2026, 14:29 to 14:32 (Asia/Qatar, GMT+3)": a period in the display time zone, the date once when it is one day.
+  function periodText(a, b) {
+    const s = PL.local(new Date(a).toISOString(), false), e = PL.local(new Date(b).toISOString(), false);
+    const rx = /^(.*), (\d\d:\d\d) (\(.*\))$/, m1 = rx.exec(s), m2 = rx.exec(e);
+    if (m1 && m2 && m1[1] === m2[1]) return m1[1] + ', ' + m1[2] + ' to ' + m2[2] + ' ' + m2[3];
+    return s + ' to ' + e;
+  }
+
+  function renderCaptureLive(st) {
+    PL.clear(view);
+    const app = 'the application';
+    view.appendChild(appTabs('capture'));
+    const markersBody = h('div');
+    const elapsed = h('div', { class: 'rec-timer' }, PL.dur(st.elapsedMs));
+    const started = Date.now() - st.elapsedMs;
+    let cur = st;
+    const stop = btn('Stop and analyse', { cls: 'success', icon: 'check', onclick: async function () {
+      const r = await api('POST', '/api/capture/stop');
+      collectQueue(r.runId, cur.accountName, true);
+      toast('Capture saved. The analysis runs when Azure has published the request logs (about 3 to 20 minutes).', 'ok', 9000);
+      location.hash = '#/results/' + encodeURIComponent(r.runId);
+    } });
+    view.appendChild(pageHead('Capturing \u00b7 ' + st.runId, st.name, 'Run the test in ' + app + ' now. Azure records every request; the tool reads those records after you stop.', [stop,
+      btn('Discard', { cls: 'ghost', onclick: async function () { if (await confirmBox('Discard this capture?', 'The window and its markers are not saved.', 'Discard', 'danger')) { await api('POST', '/api/capture/discard'); route(); } } })], 'monitor'));
+    const addMarker = async function (label, text) {
+      cur = await api('POST', '/api/capture/marker', { label: label, text: text || '' });
+      drawMarkers();
+    };
+    const note = inp('', function () { }, { placeholder: 'Marker text (optional)' });
+    const drawMarkers = function () {
+      PL.clear(markersBody);
+      const list = (cur.markers || []).slice().reverse();
+      if (!list.length) markersBody.appendChild(h('p', { class: 'small muted' }, 'No markers yet. They appear as lines on the charts of the report.'));
+      list.forEach(function (m) { markersBody.appendChild(h('div', { class: 'evt' }, h('span', { class: 'when' }, (m.utc || '').substring(11, 19) + ' UTC'), h('span', null, '+' + PL.dur(Date.parse(m.utc) - Date.parse(cur.startUtc))), h('span', null, h('b', null, m.label), m.text ? ' - ' + m.text : ''))); });
+    };
+    const subs = R.capSubTests({ subTests: st.subTests, testCase: st.testCase });
+    const mark = function (label) { return btn(label, { cls: 'sm', onclick: function () { return addMarker(label, note.value).then(function () { note.value = ''; }); } }); };
+    view.appendChild(h('div', { class: 'grid g-side' },
+      h('div', { class: 'stack' },
+        h('div', { class: 'card' }, h('div', { class: 'card-h' }, h('div', null, h('span', { class: 'lbl small muted' }, 'Elapsed'), elapsed),
+          h('div', { class: 'right small muted' }, 'Started ' + PL.local(st.startUtc), h('br'), PL.utc(st.startUtc, true))),
+          R.kv([['Storage account', st.accountName], ['Sub-tests', subs.map(function (k) { return R.TC_CAP[k].title; }).join(', ')], ['Requests counted', (st.filter && st.filter.text) || 'every caller'], ['Clock', st.clock], ['Workspace', st.workspaceId || 'from Azure monitoring set-up']])),
+        h('div', { class: 'card' }, h('h3', null, 'Markers'), h('p', { class: 'small muted' }, 'Mark when each sub-test starts and finishes: the markers appear on the charts of the report (press M for a quick marker when the cursor is not in a text box).'),
+          h('div', { class: 'actions' }, mark('Test started'), mark('Test finished')),
+          h('div', { class: 'mk-rows mt' }, subs.map(function (k) { const t = R.TC_CAP[k].title; return h('div', { class: 'mk-row' }, h('span', { class: 'mk-name' }, ico(R.TC_CAP[k].icon, 18), t), mark(t + ' started'), mark(t + ' finished')); })),
+          h('div', { class: 'actions mt' }, h('div', { style: { flex: '1', minWidth: '220px' } }, note), btn('Add marker', { cls: 'sm primary', onclick: function () { return addMarker('Marker', note.value).then(function () { note.value = ''; }); } })),
+          h('div', { class: 'mt' }, markersBody))),
+      h('div', { class: 'stack' }, liveMetricsCard(st))));
+    drawMarkers();
+    const onKey = function (e) {
+      if (S.page !== 'capture') { document.removeEventListener('keydown', onKey); return; }
+      if (e.ctrlKey || e.altKey || e.metaKey || (e.key || '').toLowerCase() !== 'm') return;
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      e.preventDefault();
+      addMarker('Marker', '').catch(function (err) { toast(err.message, 'bad'); });
+    };
+    document.addEventListener('keydown', onKey);
+    S.timers.push(setInterval(function () { elapsed.textContent = PL.dur(Date.now() - started); }, 1000));
+  }
+
+  // Azure Monitor for the last 30 minutes of the account (every caller), refreshed every minute while a capture runs.
+  function liveMetricsCard(st) {
+    const card = h('div', { class: 'card' }, h('h3', null, 'Azure Monitor, last 30 minutes'), h('p', { class: 'small muted' }, 'The whole account, every caller. Azure publishes each minute 1 to 3 minutes late, so the test shows up here with a delay.'));
+    const status = h('div', { class: 'small muted' });
+    const c1 = h('div', { class: 'rpt-chart' }), c2 = h('div', { class: 'rpt-chart' });
+    card.appendChild(h('div', { class: 'rpt' }, c1, c2));
+    card.appendChild(status);
+    const rid = st.resourceId || resourceId(st.accountName);
+    const load = async function () {
+      if (!rid) { status.textContent = 'Fill the subscription and resource group on the Azure monitoring set-up page to see the metrics here.'; return; }
+      if (!signedIn()) { status.textContent = 'Sign in to Azure to see the metrics here.'; return; }
+      try {
+        const r = await api('POST', '/api/azure/metrics-peek', { resourceId: rid, minutes: 30 });
+        const res = await waitJob(r.jobId);
+        if (!card.isConnected) return;
+        const pts = res.points || [];
+        PLC.line(c1, { series: [{ name: 'Transactions per minute', color: '#5b4bb7', points: pts.map(function (p) { return [Date.parse(p.t) + 30000, p.Transactions || 0]; }), area: true, dots: true }], markers: [{ x: Date.parse(st.startUtc), label: 'start' }], x: { type: 'time' }, height: 170, y: { integer: true, format: function (v) { return PL.int(v); }, label: 'transactions per minute' } });
+        PLC.line(c2, { series: [{ name: 'Ingress MiB/s', color: '#0f6cbd', points: pts.map(function (p) { return [Date.parse(p.t) + 30000, (p.Ingress || 0) / 60 / PL.MiB]; }) }, { name: 'Egress MiB/s', color: '#12805a', points: pts.map(function (p) { return [Date.parse(p.t) + 30000, (p.Egress || 0) / 60 / PL.MiB]; }) }], markers: [{ x: Date.parse(st.startUtc), label: 'start' }], x: { type: 'time' }, height: 170, y: { format: R.fmtAuto, label: 'MiB/s, minute average' } });
+        status.textContent = 'Updated ' + PL.local(res.fetchedUtc) + '.';
+      } catch (e) { status.textContent = 'Azure Monitor could not be read: ' + e.message; }
+    };
+    requestAnimationFrame(load);
+    S.timers.push(setInterval(load, 60000));
+    return card;
+  }
+
   // =================================================================== Application recorder
   PAGES.recorder = async function () {
     const st = await api('GET', '/api/recorder/status?blobs=0');
     if (st.active) { renderRecorderActive(st); return; }
-    const f = S.recForm = S.recForm || { name: '', testCase: 'TC1', users: 1, operator: S.settings.operator || '', clientLocation: S.settings.clientLocation || '', notes: '', watch: !!S.targets.azure, prefix: '', intervalSec: 2 };
-    const app = appName() || 'the application';
-    view.appendChild(pageHead('Step 5', recorderTitle(), 'For tests that testers run through ' + app + ' itself. They press a button at each moment (user action, acknowledgement, download complete, error, retry) and the tool watches the Azure container to see when an asynchronous job really writes each blob.' + (appName() ? '' : ' Enter the application name in Settings to label the recorder and its reports.'), null, 'recorder'));
+    const f = S.recForm = S.recForm || { name: '', testCase: 'UPLOAD', users: 1, operator: S.settings.operator || '', clientLocation: S.settings.clientLocation || '', notes: '', watch: !!S.targets.azure, prefix: '', intervalSec: 2 };
+    const app = 'the application';
+    view.appendChild(appTabs('recorder'));
+    view.appendChild(pageHead('Step 5', appTestsTitle() + ': recorder', 'For tests that testers run through the application itself. They press a button at each moment (user action, acknowledgement, download complete, error, retry) and the tool watches the Azure container to see when an asynchronous job really writes each blob.', null, 'recorder'));
     const grid = h('div', { class: 'grid g-side' });
     view.appendChild(grid);
     grid.appendChild(h('div', { class: 'card' }, h('h2', null, 'New session'),
       h('div', { class: 'form cols2' },
-        field('Session name', inp(f.name, function (v) { f.name = v; }, { placeholder: 'e.g. TC1 bulk upload through ' + app + ' - 50 documents' }), null, 'span2'),
-        field('Test case', sel([['TC1', 'TC1 - Bulk upload'], ['TC2', 'TC2 - Bulk retrieval'], ['TC3', 'TC3 - Concurrent operations'], ['OTHER', 'Other']], f.testCase, function (v) { f.testCase = v; })),
+        field('Session name', inp(f.name, function (v) { f.name = v; }, { placeholder: 'e.g. Bulk upload through the application - 50 documents' }), null, 'span2'),
+        field('Test case', sel(R.CAP_ORDER.map(function (k) { return [k, R.TC_CAP[k].title]; }), f.testCase, function (v) { f.testCase = v; })),
         field('Concurrent users', num(f.users, function (v) { f.users = v; }, 1, 50)),
         field('Operator', inp(f.operator, function (v) { f.operator = v; })),
         field('Client location', inp(f.clientLocation, function (v) { f.clientLocation = v; })),
@@ -2097,7 +2759,7 @@
         R.note('Configure the Azure target (step 2) with the container the application writes to, to measure when an asynchronous job completes in Azure.', 'warn'),
       h('div', { class: 'actions mt' }, btn('Start session', { cls: 'primary lg', icon: 'play', onclick: async function () {
         if (S.targets.azure && !(await evidenceGate(S.targets.azure.accountName))) return;
-        const st2 = await api('POST', '/api/recorder/start', { name: f.name || (f.testCase + ' through ' + app), application: appName(), testCase: f.testCase, users: f.users, operator: f.operator, clientLocation: f.clientLocation, notes: f.notes, customer: S.settings.customer || '', watch: f.watch, prefix: f.prefix, intervalSec: f.intervalSec, azureResourceId: resourceId(S.targets.azure && S.targets.azure.accountName), workspaceId: S.settings.workspaceCustomerId || '' });
+        const st2 = await api('POST', '/api/recorder/start', { name: f.name || (R.tcInfo({ kind: 'recorder', testCase: f.testCase }).title + ' through ' + (appName() || 'the application')), application: appName(), testCase: f.testCase, users: f.users, operator: f.operator, clientLocation: f.clientLocation, notes: f.notes, customer: S.settings.customer || '', watch: f.watch, prefix: f.prefix, intervalSec: f.intervalSec, azureResourceId: resourceId(S.targets.azure && S.targets.azure.accountName), workspaceId: S.settings.workspaceCustomerId || '' });
         S.recAttempt = 1;
         S.rec = { blobs: [], nextBlobs: 0 };
         toast('Recording started', 'ok');
@@ -2133,7 +2795,7 @@
       await refresh();
     };
     const nextAttempt = function () { S.recAttempt++; attemptNum.textContent = String(S.recAttempt); renderEvents(); };
-    view.appendChild(pageHead('Recording', RC.status.name, 'Session ' + first.runId + ' \u00b7 ' + first.testCase + ' \u00b7 started ' + PL.local(first.startUtc), [
+    view.appendChild(pageHead('Recording', RC.status.name, 'Session ' + first.runId + ' \u00b7 ' + R.tcInfo({ kind: 'recorder', testCase: first.testCase }).title + ' \u00b7 started ' + PL.local(first.startUtc), [
       btn('Stop and save', { cls: 'success', icon: 'check', onclick: async function () {
         const r = await api('POST', '/api/recorder/stop');
         if (S.targets.azure) collectQueue(r.runId, S.targets.azure.accountName);
@@ -2229,25 +2891,28 @@
       btn('Compare selected', { cls: 'primary', disabled: chosen.size < 2, onclick: function () { location.hash = '#/results/compare:' + Array.from(chosen).join(','); } }),
       btn('Refresh', { icon: 'refresh', onclick: function () { route(); } })
     ], 'report'));
-    if (!runs.length) { view.appendChild(h('div', { class: 'card empty' }, 'No runs yet. Transfer files, run a test (step 4) or record an application session (step 5).')); return; }
+    if (!runs.length) { view.appendChild(h('div', { class: 'card empty' }, 'No runs yet. Transfer files, run a test (step 4), or capture or record an application test (step 5).')); return; }
     const tb = h('tbody');
     runs.forEach(function (r) {
       const x = r.summary;
+      const capt = x.kind === 'capture';
       const cb = h('input', { type: 'checkbox', checked: chosen.has(x.runId) ? true : null, disabled: x.kind === 'recorder' ? true : null });
       cb.addEventListener('change', function () { if (cb.checked) chosen.add(x.runId); else chosen.delete(x.runId); route(); });
       const fsT = x.target && x.target.kind === 'fs';
-      const target = x.target ? (fsT ? 'On-prem: ' + (x.target.fsPath || '') : (x.target.accountName || '') + '/' + (x.target.container || '')) : '-';
-      const tput = x.kind === 'recorder' ? (x.events || 0) + ' events, ' + (x.blobEvents || 0) + ' blobs'
+      const target = x.target ? (fsT ? 'On-prem: ' + (x.target.fsPath || '') : capt ? (x.target.accountName || '') + (x.target.container ? '/' + x.target.container : '') + ' (observed)' : (x.target.accountName || '') + '/' + (x.target.container || '')) : '-';
+      const act = x.activity;
+      const tput = capt ? (act ? (act.tableMissing ? 'no request logs in the workspace' : PL.int(act.requests || 0) + ' requests' + (act.uploadMiBps ? ' \u00b7 up ' + PL.mibps(act.uploadMiBps) : '') + (act.downloadMiBps ? ' \u00b7 down ' + PL.mibps(act.downloadMiBps) : '') + (act.settled === false ? (Date.now() - Date.parse(x.windowEndUtc || x.endUtc) > 20 * 60000 ? ' (analysed early: open it to read the logs again)' : ' (logs still arriving)') : '')) : 'waiting for the Azure request logs')
+        : x.kind === 'recorder' ? (x.events || 0) + ' events, ' + (x.blobEvents || 0) + ' blobs'
         : x.testCase === 'LAT' && (x.operations || []).length ? x.operations.map(function (o) { return (R.OPS[o.op] || o.op) + ' p50 ' + PL.ms(o.p50); }).join(' \u00b7 ')
         : (x.directions || []).map(function (d) { return d.direction + ' ' + PL.mibps(d.mibps); }).join(' \u00b7 ') || (x.opsPerSec ? PL.num(x.opsPerSec, 0) + ' ops/s' : '-');
       tb.appendChild(h('tr', null, h('td', null, cb),
         h('td', { class: 'nowrap small' }, PL.local(x.startUtc)),
         h('td', null, h('a', { href: '#/results/' + encodeURIComponent(x.runId) }, h('b', null, x.name)), h('div', { class: 'small muted mono' }, x.runId)),
-        h('td', null, x.kind === 'recorder' ? tag('App session', 'info') : tag(x.testCase || '-', 'info')),
+        h('td', null, x.kind === 'recorder' ? tag('App session \u00b7 ' + R.tcInfo(x).title, 'info') : capt ? tag('App activity \u00b7 ' + R.tcInfo(x).title, 'info') : tag(R.tcInfo(x).title, 'info')),
         h('td', { class: 'ell small', title: target }, x.target ? [ico(fsT ? 'file-share' : 'storage-account', 16), ' ', target] : target),
         h('td', null, x.status === 'completed' && !x.filesFailed && !x.requestErrors ? tag('completed', 'ok') : tag(x.status + (x.filesFailed ? ', ' + x.filesFailed + ' failed' : ''), x.status === 'completed' ? 'warn' : 'bad')),
         h('td', { class: 'small' }, tput),
-        h('td', { class: 'nowrap' }, fsT ? h('span', { class: 'small muted' }, 'not applicable') : [evChip(r, 'metrics'), ' ', evChip(r, 'logs')], r.hasClassicLogs ? ' ' : null, r.hasClassicLogs ? itag('container', 'storage logs', 'ok') : null),
+        h('td', { class: 'nowrap' }, fsT ? h('span', { class: 'small muted' }, 'not applicable') : [evChip(r, 'metrics'), ' ', capt ? actChip(r) : evChip(r, 'logs')], r.hasClassicLogs ? ' ' : null, r.hasClassicLogs ? itag('container', 'storage logs', 'ok') : null),
         h('td', { class: 'right nowrap' }, h('a', { class: 'btn sm', href: '#/results/' + encodeURIComponent(x.runId) }, 'Open'), ' ',
           btn('', { cls: 'sm ghost', icon: 'trash', title: 'Delete run', onclick: async function () { if (!(await confirmBox('Delete run ' + x.runId + '?', 'Removes run.json, the report and any attached Azure evidence from ' + r.dir + '. This cannot be undone.', 'Delete', 'danger'))) return; await api('POST', '/api/runs/' + encodeURIComponent(x.runId) + '/delete'); chosen.delete(x.runId); toast('Run deleted', 'ok'); route(); } }))));
     });
@@ -2277,6 +2942,11 @@
     PL.clear(host);
     R.renderRun(host, bundle, ctx);
     restoreScroll();
+    // A capture not analysed yet, or analysed before its logs had settled, is read again automatically (read-only).
+    if (run.kind === 'capture' && run.target && run.target.accountName && !collectItem(id) && signedIn()) {
+      const act = bundle.azureActivity;
+      if (!act || (!act.settled && !act.tableMissing && Date.now() - Date.parse(run.endUtc) > 20 * 60000)) { collectQueue(id, run.target.accountName, true); collectTick(); }
+    }
     let tmr = null;
     const onResize = function () { clearTimeout(tmr); tmr = setTimeout(function () { if (S.page === 'results') R.redraw(); else window.removeEventListener('resize', onResize); }, 200); };
     window.addEventListener('resize', onResize);
@@ -2286,8 +2956,25 @@
     const run = bundle.run;
     const box = h('div', { class: 'az-actions no-print' });
     const cx = collectItem(id);
-    if (cx && !(kind === 'metrics' ? cx.mDone : cx.lDone)) box.appendChild(h('span', { class: 'small az-collect' }, ico('hourglass', 14), collectText(cx)));
     const reload = function () { route(); };
+    if (kind === 'activity') {
+      if (cx && !cx.aDone) box.appendChild(h('span', { class: 'small az-collect' }, ico('hourglass', 14), collectText(cx)));
+      const wsv = { v: (run.azure && run.azure.workspaceId) || S.settings.workspaceCustomerId || '' };
+      box.appendChild(h('span', { class: 'lbl' }, 'Log Analytics'));
+      box.appendChild(h('div', { style: { width: '330px' } }, inp(wsv.v, function (v) { wsv.v = v; }, { placeholder: 'Workspace ID (GUID)' })));
+      box.appendChild(btn(bundle.azureActivity ? 'Analyse again' : 'Analyse now', { cls: 'sm primary', icon: 'refresh', onclick: async function () {
+        if (!wsv.v) throw new Error('Enter the Log Analytics workspace ID (Azure monitoring set-up finds it).');
+        const r = await api('POST', '/api/runs/' + encodeURIComponent(id) + '/azure-activity', { workspaceId: wsv.v });
+        const res = await waitJob(r.jobId);
+        try { const l = await api('POST', '/api/runs/' + encodeURIComponent(id) + '/azure-logs', { workspaceId: wsv.v }); await waitJob(l.jobId); } catch (e) { }
+        toast(res.tableMissing ? 'The workspace has no StorageBlobLogs table: no request logs have arrived there yet.' : 'Analysed: ' + PL.int(res.requests) + ' matching requests' + (res.settled ? '' : ' (logs may still be arriving)'), res.requests ? 'ok' : 'warn', 7000);
+        S.restoreY = window.scrollY;
+        reload();
+      } }));
+      box.appendChild(btn('New capture from this window', { cls: 'sm', title: 'The same window and filter, to change the filter or the test', onclick: function () { S.capForm = capFromRun(run); location.hash = '#/capture'; } }));
+      return box;
+    }
+    if (cx && !(kind === 'metrics' ? cx.mDone : cx.lDone)) box.appendChild(h('span', { class: 'small az-collect' }, ico('hourglass', 14), collectText(cx)));
     const importBtn = h('label', { class: 'btn sm' }, icon('upload'), 'Import JSON file(s)');
     const fileInput = h('input', { type: 'file', accept: '.json,application/json', multiple: true, style: { display: 'none' } });
     importBtn.appendChild(fileInput);
@@ -2329,7 +3016,7 @@
       box.appendChild(importBtn);
       if (bundle.azureLogs) box.appendChild(btn('Remove', { cls: 'sm ghost', onclick: async function () { await api('POST', '/api/runs/' + encodeURIComponent(id) + '/azure-clear', { kind: 'logs' }); reload(); } }));
       const az = S.targets.azure;
-      if (!(opts && opts.noClassic) && run.target && run.target.kind === 'azure') {
+      if (!(opts && opts.noClassic) && run.target && run.target.kind === 'azure' && run.kind !== 'capture') {
         const same = az && az.accountName === run.target.accountName;
         box.appendChild(h('span', { class: 'lbl', style: { marginLeft: '10px' } }, 'or with the account key'));
         box.appendChild(btn('Fetch Storage Analytics logs', { cls: 'sm', icon: 'download', disabled: !same, title: same ? 'Reads the $logs container of ' + run.target.accountName : 'Connect to ' + run.target.accountName + ' first (Transfer page or Storage targets)', onclick: async function () {
@@ -2451,7 +3138,7 @@
     view.appendChild(h('div', { class: 'hero about-hero' },
       h('div', { class: 'about-hero-main' }, h('span', { class: 'about-logo' }, ico('logo', 64)),
         h('div', null, h('div', { class: 'eyebrow' }, 'About'), h('h1', null, 'Azure Storage Performance Analyzer'), h('div', { class: 'about-tagline' }, TAGLINE),
-          h('p', null, 'A local, read-only tool that measures how fast data comes from Azure Blob Storage to your on-premises network, shows what Azure recorded for the same requests, and turns both into plain-language reports with evidence that a customer, a partner or an auditor can check. It never creates, changes or deletes anything in Azure or on-premises. Built for planning and running migrations to Azure.'))),
+          h('p', null, 'A local, read-only tool that measures how fast data comes from Azure Blob Storage to your on-premises network, captures what your own application does on the storage account from Azure\'s own records, and turns both into plain-language reports with evidence that a customer, a partner or an auditor can check. It never creates, changes or deletes anything in Azure or on-premises. Built for planning and running migrations to Azure.'))),
       h('div', { class: 'hero-chips' },
         h('span', { class: 'hero-chip' }, ico('shield', 16), 'Read-only: changes nothing'),
         h('span', { class: 'hero-chip' }, ico('computer', 16), 'Runs on this computer only'),
@@ -2486,7 +3173,7 @@
       ['computer', 'This computer', 'The browser UI on http://localhost, the PowerShell host and the engine. No agent, no service, nothing installed or changed in Azure.'],
       ['storage-account', 'Azure Blob Storage', 'Your storage account over HTTPS, through a public or private endpoint, with Microsoft Entra ID, a SAS token or the access key. Read access is enough.'],
       ['file-share', 'On-premises storage', 'Optional: a local folder, mapped drive or UNC share, read with the same tests for a like-for-like baseline.'],
-      ['log-analytics', 'Azure Monitor and Log Analytics', 'Optional: read with your own sign-in, to show what Azure recorded for the same requests.']
+      ['log-analytics', 'Azure Monitor and Log Analytics', 'Optional for the tool\'s own tests, required for activity captures: read with your own sign-in, to show what Azure recorded.']
     ];
     view.appendChild(h('div', { class: 'card mt' }, h('h2', null, 'How it works'), h('p', { class: 'sub' }, 'Five steps from your files to a report that shows where the time went: in Azure Storage, or in the network between you and Azure.'),
       h('div', { class: 'about-flow' }, flow.map(function (f, i) { return h('div', { class: 'about-step' }, h('span', { class: 'fi' }, ico(f[0], 20), h('b', null, String(i + 1))), h('h3', null, f[1]), h('p', null, f[2])); })),
@@ -2497,8 +3184,8 @@
       ['Everyday downloads'],
       ['Transfer', 'Download test', 'How long does it take to read these blobs from Azure, and where does the time go?', 'Speed per file and in total, with Azure\'s own view of the same requests'],
       ['Standard tests'],
-      ['TC2', 'Bulk retrieval', 'How fast can a batch of documents be downloaded?', 'Throughput, time to first byte and time per file'],
-      ['TC3', 'Concurrent users', 'Does performance hold when 2-3 users download at the same time, including a large document?', 'Results per user and the effect of the extra load'],
+      ['BULK', 'Bulk retrieval', 'How fast can a batch of documents be downloaded?', 'Throughput, time to first byte and time per file'],
+      ['MULTI', 'Concurrent users', 'Does performance hold when 2-3 users download at the same time, including a large document?', 'Results per user and the effect of the extra load'],
       ['SINGLE', 'Single file, repeated', 'How consistent is one read?', 'The spread of the same download (p50, p95, p99) and its variation'],
       ['THR', 'Throughput', 'What sustained read rate does the path deliver?', 'MiB/s and Mbit/s against the link speed and the targets'],
       ['LAT', 'Latency', 'How long does one small read take?', 'p50, p95 and p99 latency, split into Azure Storage time and network time'],
@@ -2506,10 +3193,11 @@
       ['Advanced sweeps'],
       ['SCALE', 'Parallelism sweep', 'How many parallel downloads read data fastest?', 'The recommended setting and the matching AzCopy AZCOPY_CONCURRENCY_VALUE'],
       ['IOPSCALE', 'IOPS scaling', 'How far do read operations per second scale with more workers?', 'Operations per second and latency at each level'],
-      ['Your application and today\'s storage'],
+      ['App-driven tests: your application makes the requests; tick the sub-tests for each activity capture'],
+    ].concat(R.CAP_SUBS.map(function (k) { const t = R.TC_CAP[k], m = t.metrics.join(', '); return ['Sub-test', t.title, t.question, m.charAt(0).toUpperCase() + m.slice(1)]; }), [
       ['Recorder', recorderTitle(), 'How long do users wait in the real application, and when does the background write reach Azure?', 'Time to acknowledgement, to completed download and to the blob appearing in Azure'],
-      ['Compare', 'Comparison', 'Is Azure faster or slower than the storage used today?', 'A side-by-side report with like-for-like checks, the first run as the baseline']
-    ];
+      ['Compare', 'Comparison', 'Is Azure faster or slower than the storage used today?', 'Run the same test type on the on-premises target and on Azure, then tick both in Results & reports and press Compare selected: a side-by-side report with like-for-like checks, the first run as the baseline']
+    ]);
     view.appendChild(h('div', { class: 'card mt' }, h('h2', null, 'What you can test'), h('p', { class: 'sub' }, 'Each test answers one question. Every report starts with the answer in plain language, then shows the evidence behind it.'),
       h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl about-tests' },
         h('thead', null, h('tr', null, h('th', null, 'Test'), h('th', null, 'The question it answers'), h('th', null, 'What you get'))),
@@ -2537,7 +3225,7 @@
       ['file-share', 'Caches on-premises', 'Files that were just read can come from the Windows cache or the storage array cache, so on-premises reads can look faster. Use files that were not read recently, or files larger than the cache.'],
       ['storage-account', 'Scale targets', 'A storage account and a single blob have their own throughput and request-rate limits, shared with other workloads on the account. One client rarely reaches them; many clients can.'],
       ['info', 'Not a benchmark', 'Results are measurements of your environment, not an official benchmark or a guarantee of Azure performance.'],
-      ['transfer', 'Reads only', 'The tool is read-only, so it measures downloads and reads. Upload (write) speed is not measured; a migration copies data to Azure, so check upload speed separately with your migration tool on test data.']
+      ['transfer', 'Its own tests only read', 'The tool is read-only, so its own tests measure downloads and reads. Uploads are measured when your application makes them: capture the application\'s activity (step 5) and the report shows its upload speed and time per file from Azure\'s own logs.']
     ];
     const list = function (rows) { return h('ul', { class: 'about-list' }, rows.map(function (r) { return h('li', null, h('span', { class: 'li-ico' }, ico(r[0], 20)), h('div', null, h('b', null, r[1]), h('p', null, r[2]))); })); };
     view.appendChild(h('div', { class: 'card mt' }, h('h2', null, 'Accuracy: how far you can trust the numbers'), h('p', { class: 'sub' }, 'The tool measures, records and cross-checks; it does not estimate or smooth. These are the rules behind every figure, and the limits that apply to any measurement made from one client.'),
@@ -2553,13 +3241,19 @@
         ['How is it different from AzCopy or Azure Storage Explorer?', ['Those tools move data; this one only reads and measures how data moves, and explains the result. It uses the same Blob REST read operation as AzCopy (Get Blob), so its parallelism sweep tells you which AzCopy setting to use: ', code('AZCOPY_CONCURRENCY_VALUE'), '. Find the limits and the best settings with this tool, then move the data with AzCopy or your migration tool.']]
       ]],
       ['Running tests', [
-        ['Which test should I run first?', 'Start on the Download test page with a few blobs that are already in the container: within a minute it shows the speed and what Azure recorded. For an evaluation, run TC2 and TC3 with representative documents, then the parallelism sweep to find the best setting, and Latency or IOPS when the application reads many small files.'],
+        ['Which test should I run first?', 'Start on the Download test page with a few blobs that are already in the container: within a minute it shows the speed and what Azure recorded. For an evaluation, run Bulk retrieval and Concurrent users with representative documents, then the parallelism sweep to find the best setting, and Latency or IOPS when the application reads many small files.'],
         ['How long does a test take?', 'It depends on the data volume and the link. A bulk test with 25 to 50 documents usually takes a few minutes; IOPS tests run for the time you set (30 seconds by default); sweeps run the workload once per setting (2 to 12 settings). Azure Monitor data can be fetched a few minutes after the test, logs up to 15 minutes after.'],
-        ['What test data should I use?', 'Blobs that are already in the container and represent real documents, in the sizes users work with. The tool never uploads, so the data has to be in the container already (for example copied there by your migration team). For the on-premises baseline, choose comparable files on the share.'],
+        ['What test data should I use?', 'Blobs that are already in the container and represent real documents, in the sizes users work with. The tool never uploads, so the data has to be in the container already: the documents your application uploads during its own tests are ideal (capture them with an activity capture), or a set copied once by your Azure team with AzCopy or Azure Storage Explorer. For the on-premises baseline, choose comparable files on the share.'],
+        ['Can the application itself be the test?', 'Yes: that is an activity capture (step 5). Testers use the application as usual while you start and stop a capture in the tool, or you enter the time window afterwards. The tool reads what Azure recorded for that window (Azure Monitor metrics and the StorageBlobLogs request logs), filters it to the application by caller IP address, identity or user agent, and reports uploads, downloads, time per file, requests per second, requests in flight, response times and errors.'],
+        ['Where does the tool have to run?', 'For an activity capture, anywhere: it only reads Azure Resource Manager, Azure Monitor and Log Analytics over HTTPS and never connects to the storage account, so the results are the same from any computer with an Azure sign-in (Monitoring Reader on the account, Log Analytics Reader on the workspace). The tool\'s own tests (step 4) do send requests, so run them from the computer whose network path matters: the application server, or an on-premises server for the comparison with today\'s storage. The recorder runs where the tester works.'],
+        ['How do I see whether Azure Monitor is on, and which workspace it uses?', 'Sign in and open Azure monitoring set-up: the tool reads every diagnostic setting of the storage account and of its blob, file, queue and table services, and shows which log categories and metrics each one sends, to which Log Analytics workspace (with resource group, region, workspace ID and retention), how many blob request records arrived in the last 24 hours and whether your sign-in can read them. Platform metrics need no setting: Azure always collects them.'],
+        ['Do I need the on-premises target?', 'Only to compare Azure with the storage used today. App-driven tests need neither the on-premises target nor the Azure target: they only read Azure Monitor and Log Analytics. The tool-driven tests need the Azure target; the on-premises target adds a baseline.'],
+        ['What does an app-driven test measure?', 'An activity capture records a time window in which your application uses the storage account. Tick the sub-tests the testers do in that window: ' + R.CAP_SUBS.map(function (k) { return R.TC_CAP[k].title; }).join(', ') + '. The report gives one result per ticked sub-test (for example upload throughput and time per file for Bulk upload, requests in flight and throttling for Concurrent operations), and for every capture also activity over time, errors, callers and the Azure Monitor evidence. Tick one sub-test per capture to report each test on its own, or several to cover everything the application does in one window.'],
+        ['How do I compare on-premises storage with Azure?', 'Run the same test type with the same files twice: once with the target On-premises (file share), once with Azure Blob (Run a test). In Results & reports, tick the on-premises run first (it becomes the baseline), then the Azure run, and press Compare selected. The comparison report checks that the runs are like for like (same client, the same files with the same SHA-256 content), puts the throughput and request times side by side, and concludes which is faster and by how much. A capture of your application on Azure can be compared the same way.'],
         ['Access key, SAS or Microsoft Entra ID?', 'Microsoft Entra ID is the best choice: Storage Blob Data Reader on the test container, and no shared secret. Next best is a read-only SAS (read and list) limited to the container with a short expiry. The access key gives full access to the account, although the tool only reads with it; it is also the only way to read Storage Analytics logs. Keys and SAS tokens are kept in memory only.'],
         ['Which permissions are needed?', ['Tests: Storage Blob Data Reader on the container, or a container SAS with read and list (', code('rl'), '). Reading Azure evidence: Monitoring Reader on the storage account for metrics, and Log Analytics Reader on the workspace for StorageBlobLogs. The tool needs no write permission anywhere. Turning request logs on is done by your Azure team with the commands on the Azure monitoring set-up page.']],
         ['Is the Azure side captured automatically?', 'Yes, when you are signed in to Azure. Before a test on Azure the tool checks that the metrics can be read and that request logs are on, and says what is missing (it does not change anything). After the test it reads the Azure Monitor metrics about 3 minutes later and the request logs 5 to 25 minutes later, while the tool is open, and attaches them to the report. Fetch buttons in the report do the same at any time.'],
-        ['Can I test from several computers at the same time?', 'Yes. Start the tool on each computer, let iterations start on a UTC minute boundary, and compare the runs; Azure Monitor shows the combined load per minute. The concurrent users test (TC3) simulates two or three users from one computer.'],
+        ['Can I test from several computers at the same time?', 'Yes. Start the tool on each computer, let iterations start on a UTC minute boundary, and compare the runs; Azure Monitor shows the combined load per minute. The Concurrent users test simulates two or three users from one computer.'],
         ['Does it work behind a proxy or with TLS inspection?', 'Yes. It uses the Windows proxy settings, or connects directly when you choose to bypass the proxy for a target. The network path check records the proxy and the certificate issuer and warns when a proxy inspects TLS, because inspection adds time to every request and often caps throughput.']
       ]],
       ['Results and accuracy', [
@@ -2622,7 +3316,13 @@
     }
     applyBranding();
     route();
-    refreshAzureStatus().then(function () { if (S.page === 'overview' || S.page === 'setup') route(); });
+    refreshAzureStatus().then(function () {
+      if (S.page === 'overview' || S.page === 'setup' || (S.page === 'transfer' && !S.targets.azure)) route();
+      // Step 1's check mark: read the monitoring configuration of the account once in the background (read-only).
+      const acct = S.settings.account || (S.targets.azure && S.targets.azure.accountName);
+      if (acct && signedIn() && S.page !== 'setup') monitoring(acct).catch(function () { });
+    });
+    loadRuns().catch(function () { });
     headerPoll();
     setInterval(headerPoll, 3000);
     setInterval(collectTick, 15000);

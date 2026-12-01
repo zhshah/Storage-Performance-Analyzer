@@ -77,7 +77,7 @@ $WebRoot = Join-Path $AppRoot 'web'
 $EngineDir = Join-Path $AppRoot 'src\engine'
 if (-not $DataPath) { $DataPath = Join-Path $AppRoot 'data' }
 $DataPath = [System.IO.Path]::GetFullPath($DataPath)
-$HostVersion = '1.1.0'
+$HostVersion = '1.2.0'
 $ProductName = 'Azure Storage Performance Analyzer'
 
 function Write-Banner([string]$Text, [ConsoleColor]$Color = 'Cyan') { Write-Host $Text -ForegroundColor $Color }
@@ -767,14 +767,14 @@ function Invoke-Route($Context) {
                 $extras.storageTokenExpiresUtc = $tok.ExpiresUtc.ToString('o')
             }
         }
-        '^/api/(run|recorder)/start$' {
+        '^/api/((run|recorder|capture)/start|capture/create)$' {
             $extras.envJson = Get-RunEnvironmentJson -BlobHost ($engine.AzureHost())
         }
-        '^/api/(runs/[^/]+/azure-metrics|azure/inspect|azure/locate|azure/readiness)$' {
+        '^/api/(runs/[^/]+/azure-metrics|azure/inspect|azure/locate|azure/readiness|azure/monitoring|azure/metrics-peek)$' {
             $tok = Get-AzToken 'https://management.azure.com/'
             if ($tok) { $extras.armToken = $tok.Token }
         }
-        '^/api/(runs/[^/]+/azure-logs|azure/readiness)$' {
+        '^/api/(runs/[^/]+/azure-(logs|activity)|azure/readiness|azure/monitoring|azure/activity-scan)$' {
             $tok = Get-AzToken 'https://api.loganalytics.io'
             if ($tok) { $extras.laToken = $tok.Token }
         }

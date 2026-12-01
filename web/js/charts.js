@@ -190,6 +190,10 @@
       s('line', { x1: f.m.l, x2: f.m.l + f.iw, y1: f.m.t + f.ih, y2: f.m.t + f.ih, class: 'plc-baseline' }, gx);
       if (xo.label) text(gx, f.m.l + f.iw / 2, f.height - 3, xo.label, { 'text-anchor': 'middle', class: 'plc-axis-label' });
       const defs = s('defs', null, f.svg);
+      // Points outside a fixed x range (for example minute buckets around a short window) must not spill over the axes.
+      const cid = 'plcc' + (++gradientSeq);
+      s('rect', { x: f.m.l, y: f.m.t - 3, width: f.iw, height: f.ih + 6 }, s('clipPath', { id: cid }, defs));
+      const clip = 'url(#' + cid + ')';
       series.forEach(function (sr, i) {
         if (!visible[i]) return;
         let d = '', started = false;
@@ -206,11 +210,11 @@
           const pts = sr.points.filter(function (p) { return p[1] !== null && !isNaN(p[1]); });
           if (pts.length > 1) {
             const ad = 'M' + X(pts[0][0]).toFixed(1) + ',' + Y(ys.min).toFixed(1) + pts.map(function (p) { return 'L' + X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1); }).join('') + 'L' + X(pts[pts.length - 1][0]).toFixed(1) + ',' + Y(ys.min).toFixed(1) + 'Z';
-            s('path', { d: ad, fill: 'url(#' + gid + ')', stroke: 'none' }, f.svg);
+            s('path', { d: ad, fill: 'url(#' + gid + ')', stroke: 'none', 'clip-path': clip }, f.svg);
           }
         }
-        s('path', { d: d, fill: 'none', stroke: sr.color, 'stroke-width': sr.width || 2, 'stroke-dasharray': sr.dash ? '5 4' : null, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, f.svg);
-        if (sr.dots || sr.points.length <= 2) sr.points.forEach(function (p) { if (p[1] !== null && !isNaN(p[1])) s('circle', { cx: X(p[0]), cy: Y(p[1]), r: 2.6, fill: sr.color }, f.svg); });
+        s('path', { d: d, fill: 'none', stroke: sr.color, 'stroke-width': sr.width || 2, 'stroke-dasharray': sr.dash ? '5 4' : null, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'clip-path': clip }, f.svg);
+        if (sr.dots || sr.points.length <= 2) sr.points.forEach(function (p) { if (p[1] !== null && !isNaN(p[1])) s('circle', { cx: X(p[0]), cy: Y(p[1]), r: 2.6, fill: sr.color, 'clip-path': clip }, f.svg); });
       });
       (opts.markers || []).forEach(function (mk) {
         const x = X(mk.x);

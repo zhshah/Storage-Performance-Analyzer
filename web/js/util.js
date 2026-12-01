@@ -254,5 +254,32 @@
     return [];
   };
 
+  // Rows of one result table the engine keeps as {columns: [names], rows: [[...]]} (application activity captures).
+  PL.tableRows = function (t) {
+    if (!t || !t.columns || !t.rows) return [];
+    var cols = t.columns;
+    return t.rows.map(function (row) { var o = {}; cols.forEach(function (c, i) { o[c] = row[i]; }); return o; });
+  };
+
+  // Wall-clock time in the display time zone <-> UTC, for date-time inputs. Offset = local wall time minus UTC.
+  PL.tzOffsetMs = function (ms) {
+    try {
+      var parts = new Intl.DateTimeFormat('en-US', { timeZone: PL.timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms));
+      var m = {};
+      parts.forEach(function (p) { m[p.type] = p.value; });
+      return Date.UTC(+m.year, +m.month - 1, +m.day, +m.hour % 24, +m.minute, +m.second) - Math.floor(ms / 1000) * 1000;
+    } catch (e) { return -new Date(ms).getTimezoneOffset() * 60000; }
+  };
+  PL.toZonedInput = function (ms) {
+    if (!isFinite(ms)) return '';
+    return new Date(Math.floor(ms / 1000) * 1000 + PL.tzOffsetMs(ms)).toISOString().substring(0, 19);
+  };
+  PL.fromZonedInput = function (s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(s || '');
+    if (!m) return NaN;
+    var wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+    return wall - PL.tzOffsetMs(wall - PL.tzOffsetMs(wall));
+  };
+
   global.PL = PL;
 })(window);

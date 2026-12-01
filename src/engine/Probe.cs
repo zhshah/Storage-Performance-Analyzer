@@ -225,6 +225,22 @@ namespace BlobPerfLab
             return r;
         }
 
+        // Clock check only (SNTP), for captures, which make no storage requests of their own.
+        public static ProbeResult ClockOnly()
+        {
+            var r = new ProbeResult();
+            r.startUtc = Clock.Iso(Clock.UtcNowPrecise());
+            try { NtpProbe(r, CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (Exception ex) { r.ntpError = BlobRest.Flatten(ex); }
+            if (r.ntpDelayMs >= 0)
+            {
+                r.clockSource = "ntp";
+                r.clockOffsetMs = r.ntpOffsetMs;
+                r.clockUncertaintyMs = Clock.R3(r.ntpDelayMs / 2 + 5);
+            }
+            return r;
+        }
+
         // SNTP (RFC 4330) query to the Windows time server: offset of UTC relative to this client, from the
         // sample with the shortest round trip. Azure servers keep UTC, so this is the offset to correlate with.
         static async Task NtpProbe(ProbeResult r, CancellationToken ct)

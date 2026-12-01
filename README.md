@@ -6,14 +6,15 @@
 
 **Measure it. Prove it. Move it.**
 
-Real performance tests between your site and Azure Blob Storage, proved with Azure's own records.<br>
+Real performance tests between your site and Azure Blob Storage, and of your own application's activity, proved with
+Azure's own records.<br>
 Read-only. Nothing to install. Nothing deployed.
 
 ![Azure access: read-only](https://img.shields.io/badge/Azure%20access-read--only-2ea44f)
 ![Deploys: nothing](https://img.shields.io/badge/deploys-nothing-2ea44f)
 ![PowerShell 5.1 and 7+](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
-![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-6f42c1)
+![Version 1.2.0](https://img.shields.io/badge/version-1.2.0-6f42c1)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -92,6 +93,12 @@ That is the kind of answer the tool is built for: a number, the reason behind it
 - **Download test:** browse a container folder by folder, tick blobs, and watch the speed per file and in total.
 - **Eight test types**, from bulk retrieval to latency, IOPS and parallelism sweeps (see [Tests it performs](#tests-it-performs)).
 - **On-premises baseline:** the same read tests against a local folder or UNC share, for a like-for-like comparison.
+- **App-driven tests (activity capture):** testers use your own application as usual, and the tool reads what Azure
+  recorded for that time window. Tick the sub-tests the testers do (bulk upload, bulk retrieval, concurrent operations,
+  many small operations, response time, listing and search, delete): the report gives one result per sub-test, plus
+  uploads and downloads, time per file, requests per second, requests in flight, response times and errors, filtered
+  to the application's servers. It sends nothing to the storage account, so it runs on any computer with an Azure
+  sign-in.
 - **Application recorder:** time the real application while testers press a key at each moment, and see when each
   file appears in Azure.
 - **Live dashboard:** throughput, requests in flight, CPU and network adapter counters, sampled every 250 ms.
@@ -104,6 +111,9 @@ That is the kind of answer the tool is built for: a number, the reason behind it
   request by request, show the time spent in Azure Storage and the time spent on the network.
 - **Network path:** DNS (public or private endpoint), proxy, TCP connect time, TLS version and certificate issuer
   (TLS inspection is flagged), HTTP round trip, and the computer's clock offset to UTC.
+- **Azure Monitor configuration check:** after sign-in, every diagnostic setting of the storage account and of its
+  blob, file, queue and table services: which logs and metrics go to which Log Analytics workspace, how many request
+  records arrived in the last 24 hours, and whether your sign-in can read them.
 - **Integrity:** every download is hashed with SHA-256 and checked against the blob's `sha256` metadata when it has one.
 - **Tamper-evident results:** each run is saved once with a SHA-256 fingerprint, which the report re-checks every time
   it is opened.
@@ -126,8 +136,8 @@ and iterations can start on a UTC minute boundary, so they are easy to find in 1
 | Test | The question it answers | What you get |
 | --- | --- | --- |
 | **Download test** | How long does it take to read these blobs from Azure, and where does the time go? | Speed per file and in total, with Azure's own view of the same requests |
-| **TC2 · Bulk retrieval** | How fast can a batch of documents be downloaded? | Throughput, time to first byte and time per file |
-| **TC3 · Concurrent users** | Does performance hold when 2-3 users download at the same time, including a large document? | Results per user and the effect of the extra load |
+| **Bulk retrieval** | How fast can a batch of documents be downloaded? | Throughput, time to first byte and time per file |
+| **Concurrent users** | Does performance hold when 2-3 users download at the same time, including a large document? | Results per user and the effect of the extra load |
 | **Single file, repeated** | How consistent is one read? | The spread of the same download (p50, p95, p99) and its variation |
 | **Throughput** | What sustained read rate does the path deliver? | MiB/s and Mbit/s against the link speed and the targets |
 | **Latency** | How long does one small read take? | p50, p95 and p99 latency, split into Azure Storage time and network time |
@@ -138,6 +148,44 @@ and iterations can start on a UTC minute boundary, so they are easy to find in 1
 | **Comparison** | Is Azure faster or slower than the storage used today? | A side-by-side report with like-for-like checks, the first run as the baseline |
 
 The standard tests also run against an on-premises folder or share, for the baseline.
+
+**App-driven tests.** Your application makes the requests and the tool captures the window. Tick one or more
+sub-tests per capture; the report gives each its own result, next to the overall picture:
+
+| Sub-test | The question it answers | What you get |
+| --- | --- | --- |
+| **Bulk upload** | How fast does the application upload a batch of documents? | Upload throughput, files and sizes, time per file from first byte to commit, Put Blob and Put Block times, failed uploads |
+| **Bulk retrieval** | How fast does the application retrieve documents? | Download throughput, documents and sizes, time per read, small reads, failed reads |
+| **Concurrent operations** | Does the application hold up when several users work at the same time? | Requests in flight, throughput and response time under load, throttling |
+| **Many small operations (IOPS)** | How many requests per second does the application make? | Requests per second (peak, p95, average), the busiest second, share of small requests |
+| **Response time (latency)** | How long does each request of the application take? | Request time p50, p95 and p99, Azure Storage processing time, network and transfer share |
+| **Listing, search and properties** | How quickly do listings, searches and property reads answer? | Requests by operation, time per request, Azure Storage processing time |
+| **Delete and clean-up** | How quickly does the application delete documents? | Deletes, time per delete, failed deletes |
+
+Every capture also reports activity over time, reliability (errors and throttling), the callers that were counted,
+whether the logs are complete, and Azure Monitor evidence (ingress, egress, transactions by API, latency per minute).
+
+<details>
+<summary><b>How an application activity capture works</b></summary>
+
+1. **Check the logging.** The *Azure monitoring set-up* page shows whether a diagnostic setting sends the blob
+   service's `StorageRead`, `StorageWrite` and `StorageDelete` logs to a Log Analytics workspace, and which one.
+2. **Tick the sub-tests and run them in the application.** Tick what the testers will do (one sub-test per capture,
+   or several), then start and stop a capture in the tool while they work (a start and finish marker per sub-test
+   notes the moments), or enter the time window afterwards. *Find activity* shows when the account was busy and who
+   called it.
+3. **Filter to the application.** Count every caller, or only the application's servers by caller IP address (prefix
+   or range), identity, authentication type, user agent, container or blob path. The tool's own requests are left out.
+4. **Read the result.** Azure publishes the logs 2 to 15 minutes after each request; while the tool is open, it
+   analyses the window about 3, 7, 13 and 21 minutes after its end. The report opens with one result per ticked
+   sub-test, then the detail, and checks the logs against Azure Monitor's transaction counts, so missing log
+   categories are flagged.
+
+Throughput is the bytes moved divided by the time requests of that kind were running; time per file runs from the first
+byte Azure received to the commit of the blob. A capture shows the storage side: the time users wait inside the
+application is not in Azure's logs (the recorder covers that).
+
+</details>
 
 <details>
 <summary><b>How the sweeps read their results</b></summary>
@@ -194,9 +242,10 @@ flowchart LR
 | **Resource logs** (`StorageBlobLogs` in Log Analytics) | A diagnostic setting that sends blob logs to a workspace, created by your Azure team | Microsoft Entra ID | 2-15 minutes (documented: up to 90 minutes for a new setting) |
 | **Storage Analytics logs** (classic, `$logs` container) | Classic logging turned on by your Azure team | Access key | Minutes, up to an hour |
 
-The *Azure monitoring set-up* page checks all of this, read-only, and shows the Azure CLI and Az PowerShell commands
-for anything missing, for your Azure team to run. While the tool is open, it attaches the metrics and logs to each run
-automatically; the report's fetch buttons do the same at any time.
+The *Azure monitoring set-up* page checks all of this, read-only: every diagnostic setting of the account and its
+services, the workspaces they send to, and whether request records arrive there. It shows the Azure CLI and Az
+PowerShell commands for anything missing, for your Azure team to run. While the tool is open, it attaches the metrics
+and logs to each run automatically; the report's fetch buttons do the same at any time.
 
 Example KQL, matched on the client request ID of one run:
 
@@ -290,11 +339,24 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
 | 2 | **Storage targets** | Connect the Azure container (Microsoft Entra ID, SAS or key) and, for the baseline, a folder or share; the tool tests DNS, TLS, the clock and read access |
 | 3 | **Test files** | Pick blobs already in the container, and the same files on the share |
 | 4 | **Run a test** | Choose a test, watch it live |
-| 5 | **Application recorder** | Optional: time the real application |
+| 5 | **App-driven tests** | Optional: your application makes the requests; capture what it does on the storage account, or time it with the recorder |
 | 6 | **Results and reports** | Read the verdict, attach Azure evidence, export HTML, PDF or the AI analysis pack, compare runs |
 
 For a quick check, the **Download test** page connects, picks blobs and measures in one place. Stop the tool with
 **Ctrl+C** in the console or **Settings > Stop server**.
+
+Which steps you need depends on who makes the requests:
+
+- **App-driven tests** (your application uploads and reads, the tool captures the window): steps 1, 5 and 6. No storage
+  key, no test files and no on-premises target.
+- **Tool-driven tests** (the tool reads blobs that are already in the container): steps 1 to 4, then 6.
+- **Comparison with today's storage**: run the same test type with the same files on the on-premises target and on
+  Azure (step 4), then tick both runs in step 6 (the on-premises run first, as the baseline) and press **Compare
+  selected**. The report checks that the runs are like for like (same computer, same settings, and the same files: it
+  compares the SHA-256 of the bytes each side read), puts the results side by side and concludes which storage is faster.
+  The on-premises target is only needed for this.
+
+Each step gets a green check mark in the menu when it is done.
 
 | Parameter | Default | Purpose |
 | --- | --- | --- |
@@ -312,6 +374,10 @@ Parameters work with the launcher too, for example `Start-StoragePerformanceAnal
 - **On-premises:** a user PC, file server or application server at each site that will use Azure Storage.
 - **In Azure:** an Azure VM, to separate the network from Azure Storage itself, or to test after a migration. On an
   Azure VM, the report also records the VM's region and size from Azure's instance metadata.
+- **Activity captures: anywhere.** A capture only reads Azure Resource Manager, Azure Monitor and Log Analytics over
+  HTTPS and never connects to the storage account, so it doesn't need to run on the application server and the
+  results don't depend on where it runs. It needs **Monitoring Reader** on the account and **Log Analytics Reader** on
+  the workspace. The tool's own tests (step 4) do send requests: run them where the network path matters.
 
 ## Benefits
 
@@ -340,8 +406,13 @@ Parameters work with the launcher too, for example `Start-StoragePerformanceAnal
 
 ## Limitations
 
-- **Upload (write) speed isn't measured**, because the tool never writes. Confirm it with your migration tool, on test
-  data. Time-to-migrate estimates use the measured read rate, and the report says so.
+- **The tool's own tests only read**, so they measure downloads. Upload (write) speed is measured from your
+  application's own uploads with an activity capture, which needs the blob request logs in Log Analytics.
+  Time-to-migrate estimates use the measured read rate, and the report says so.
+- **Activity captures show the storage side.** Azure's request logs don't include the time users wait inside the
+  application, or the network between users and the application. Logs arrive 2 to 15 minutes after each request.
+- **The data must already be in the container.** The tool never uploads test data: use the documents your application
+  uploads during its own tests, or a set your Azure team copies there (for example with AzCopy).
 - **Results describe** the computer, its network path and the time of the test. They aren't a guarantee or an official
   benchmark of Azure performance.
 - **Reading blobs is billed** as normal read transactions and data transfer on your Azure bill.
@@ -354,7 +425,7 @@ Parameters work with the launcher too, for example `Start-StoragePerformanceAnal
 ```text
 Start-StoragePerformanceAnalyzer.cmd   double-click launcher (execution policy Bypass for that process only)
 Start-StoragePerformanceAnalyzer.ps1   host: start-up checks, local web server, Windows pickers, Azure sign-in, environment evidence
-src/engine/*.cs                        measurement engine (C#, compiled at start-up): REST client, runner, probe, recorder, API, AI pack
+src/engine/*.cs                        measurement engine (C#, compiled at start-up): REST client, runner, probe, recorder, activity capture, API, AI pack
 web/                                   the local web app: pages, charts, report renderer, AI pack builder, command generator
 web/img/azure/                         Azure service icons (Microsoft Azure Architecture Icons, unchanged)
 web/img/icons/                         the tool's own icons
@@ -372,6 +443,7 @@ data/
     ai-pack.zip              last AI analysis pack (optional)
     azure-metrics.json       Azure Monitor data (optional)
     azure-logs.json          StorageBlobLogs rows (optional)
+    azure-activity.json      analysis of an application activity capture (captures only)
     notes.json               notes and verdict (optional)
 ```
 
@@ -392,6 +464,8 @@ Verify a run at any time with `Get-FileHash .\data\runs\<runId>\run.json -Algori
 | "Azure: sign-in needed" or `AADSTS70043` | The sign-in expired: run `az login --tenant <tenant>` and press **Refresh** |
 | Metrics show fewer transactions than issued | Metrics arrive 1-3 minutes after the traffic: fetch again |
 | Logs return no rows | Logs arrive 2-15 minutes after the traffic; check that a diagnostic setting sends blob logs to the workspace |
+| An activity capture finds no requests | Check the filter (the application server's IP address as Azure sees it: a private address with a private endpoint, otherwise the public or NAT address) and the window (in UTC); *Find activity* shows when the account was busy |
+| The monitoring check can't find the account | It is in another subscription or tenant than your default sign-in: enter its subscription and tenant ID on the set-up page, or run `az login --tenant <tenant>` |
 | TLS warning about the certificate issuer | A proxy or firewall inspects TLS; the results include its overhead |
 | The AI analysis pack has no PDF | Microsoft Edge or Google Chrome is missing, or a policy blocks headless mode. The pack still has the HTML report |
 
@@ -405,6 +479,20 @@ No. Every call that could change data is refused by the engine. See [Read-only a
 
 **Do I need administrator rights?**
 No. The tool runs as your user, listens on localhost and writes only to its data folder.
+
+**Does it upload test data?**
+No, never. Its own tests read blobs that are already in the container. To measure uploads, let your application
+upload as it normally does and capture its activity; the documents it uploads can then serve as test data for the
+read tests.
+
+**Where must it run for an activity capture?**
+Anywhere with an Azure sign-in that can read the account's metrics and the workspace. A capture never connects to the
+storage account, so the application server isn't needed.
+
+**How do I see whether Azure Monitor is on for the account, and which workspace it uses?**
+Sign in, open *Azure monitoring set-up* and enter the account. The tool lists every diagnostic setting of the account
+and its services, the log categories and metrics each one sends, the destination workspace (with its resource group,
+region, workspace ID and retention), the records of the last 24 hours, and whether your sign-in can query them.
 
 **Do I need Azure CLI or Az PowerShell?**
 Only for Azure-side evidence (metrics and request logs) with Microsoft Entra ID. Tests with an access key or SAS work

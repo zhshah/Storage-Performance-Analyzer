@@ -6,9 +6,12 @@
   const R = {};
 
   R.TC = {
-    TC1: { title: 'TC1 - Bulk upload', text: 'Upload a representative batch of documents (25-50 files of different sizes).' },
-    TC2: { title: 'TC2 - Bulk retrieval', text: 'Retrieve a representative batch of documents (or 10-20 individual files).' },
-    TC3: { title: 'TC3 - Concurrent operations', text: '2-3 users upload and retrieve documents simultaneously, including a large document.' },
+    BULK: { title: 'Bulk retrieval', text: 'Retrieve a representative batch of documents (or 10-20 individual files).' },
+    MULTI: { title: 'Concurrent users', text: 'Several users retrieve documents at the same time, including a large document.' },
+    // Earlier runs (kept readable): TC1-TC3 were the first test-case codes.
+    TC1: { title: 'Bulk upload', text: 'Upload a representative batch of documents (25-50 files of different sizes).' },
+    TC2: { title: 'Bulk retrieval', text: 'Retrieve a representative batch of documents (or 10-20 individual files).' },
+    TC3: { title: 'Concurrent operations', text: '2-3 users upload and retrieve documents simultaneously, including a large document.' },
     SINGLE: { title: 'Single file', text: 'One selected file transferred repeatedly to show the spread of a single operation.' },
     UPLOAD: { title: 'Upload - on-premises to Azure', text: 'Files chosen on this computer uploaded to Azure Blob Storage with their own names.' },
     DOWNLOAD: { title: 'Download - Azure to on-premises', text: 'Blobs chosen in the container downloaded to a folder on this computer.' },
@@ -22,7 +25,10 @@
   };
   // Runs of the read-only edition (plan.readOnly) only read; these texts describe them. Older runs keep the texts above.
   R.TC_RO = {
-    TC3: { title: 'TC3 - Concurrent operations', text: '2-3 users retrieve documents simultaneously, including a large document (read-only).' },
+    BULK: { title: 'Bulk retrieval', text: 'A batch of documents read at the same time, as an application retrieves them (read-only).' },
+    MULTI: { title: 'Concurrent users', text: 'Several users read documents at the same time, one of them a large document (read-only).' },
+    TC2: { title: 'Bulk retrieval', text: 'A batch of documents read at the same time, as an application retrieves them (read-only).' },
+    TC3: { title: 'Concurrent users', text: '2-3 users retrieve documents simultaneously, including a large document (read-only).' },
     SINGLE: { title: 'Single file', text: 'One selected file read repeatedly to show the spread of a single operation (read-only).' },
     DOWNLOAD: { title: 'Download - Azure to on-premises', text: 'Blobs chosen in the container read into memory on this computer and discarded (read-only: nothing is saved).' },
     THR: { title: 'Throughput - large files', text: 'Large files read with high concurrency to find the sustained read throughput of the path (read-only).' },
@@ -43,8 +49,16 @@
   // ---------------------------------------------------------------- helpers
   function tcInfo(run) {
     const k = (run.testCase || '').toUpperCase();
+    if (run.kind === 'capture' && R.capSubTests) {
+      const subs = R.capSubTests(run);
+      if (subs.length === 1) return R.TC_CAP[subs[0]];
+      return { title: R.capSubTitle(subs), text: 'Sub-tests: ' + subs.map(function (s) { return R.TC_CAP[s].title; }).join(', ') + '.', focus: 'mixed' };
+    }
+    if (run.kind === 'capture' || run.kind === 'recorder') return (R.TC_CAP && R.TC_CAP[k]) || { title: run.testCase || 'Application activity', text: '' };
     return (run.plan && run.plan.readOnly && R.TC_RO[k]) || R.TC[k] || { title: run.testCase || 'Test', text: run.description || '' };
   }
+  // The display name of a test-case code of an app-driven test (attempts and events carry only the code).
+  function appCase(code) { const x = R.TC_CAP && R.TC_CAP[String(code || '').toUpperCase()]; return x ? x.title : (code || ''); }
   function opLabel(op) { return R.OPS[op] || op; }
   function dirLabel(d) { return R.DIR[d] || d; }
   function ico(name, size, title) { return window.PLI ? PLI.img(name, size, title) : null; }
@@ -252,7 +266,7 @@
     ['Network round trip', 'TCP connect time to the storage endpoint: up to 10 ms Excellent, 30 ms Good, 80 ms Fair, more Poor.'],
     ['Request latency', 'Typical (p50) time of one small request, or the p95 target when one is set: up to 20 ms Excellent, 50 ms Good, 100 ms Fair, more Poor.'],
     ['Reliability', 'No failed requests or retries Excellent; retries that recovered Good; throttling (HTTP 503/500) Fair; failed transfers Poor.'],
-    ['Data integrity', 'Every file verified end to end Excellent; only some files compared Good; any mismatch Poor.'],
+    ['Data integrity', 'Every file verified end to end Excellent; only some files compared Good; any mismatch Poor; nothing to compare with (no sha256 metadata on the blobs) Not rated.'],
     ['Stability', 'Spread of repeated runs (CV): up to 10% Excellent, 20% Good, 35% Fair, more Poor.'],
     ['Client capacity', 'Machine CPU at 90% or more for a quarter of the test means this computer may have been the limit (Poor).']
   ];
@@ -275,7 +289,7 @@
     return h('span', { class: 'rpt-rate ' + r.cls, title: title || r.text }, r.label);
   }
   R.rateChip = rateChip;
-  function toneCls(tone) { return tone === 'ok' ? 'r-good' : tone === 'warn' ? 'r-fair' : tone === 'bad' ? 'r-poor' : 'r-na'; }
+  function toneCls(tone) { return tone === 'ok' ? 'r-good' : tone === 'warn' ? 'r-fair' : tone === 'bad' ? 'r-poor' : tone === 'info' ? 'r-info' : 'r-na'; }
   // Higher-is-better ratio against a target (1 = exactly on target).
   function rateRatio(x) { return !(x > 0) ? 'poor' : x >= 1.2 ? 'excellent' : x >= 1 ? 'good' : x >= 0.8 ? 'fair' : 'poor'; }
   // Lower-is-better value against the limits for Excellent, Good and Fair.
@@ -460,7 +474,8 @@
       let lv = 'na', val = 'Not checked', why = 'Integrity checking was off for this run.';
       if (mis) { lv = 'poor'; val = PL.int(mis) + ' mismatch'; why = 'Some files arrived different from the source: investigate before using these results.'; }
       else if (checked >= st.filesOk) { lv = 'excellent'; val = 'All ' + PL.int(checked) + ' checked'; why = plan.readOnly ? 'Every file was verified end to end: its SHA-256 matched the sha256 metadata of the blob.' : 'Every file was verified end to end (SHA-256, or MD5 checked by Azure).'; }
-      else if (checked > 0 || d.files.some(function (f) { return f.ok && f.sha256; })) { lv = 'good'; val = PL.int(checked) + ' of ' + PL.int(st.filesOk) + ' checked'; why = 'The other files were hashed but not compared end to end (for example parallel ranged downloads).'; }
+      else if (checked > 0) { lv = 'good'; val = PL.int(checked) + ' of ' + PL.int(st.filesOk) + ' checked'; why = 'The other files were hashed but had nothing to compare with (no sha256 metadata on the blob) or were read in parallel ranges.'; }
+      else if (d.files.some(function (f) { return f.ok && f.sha256; })) { lv = 'na'; val = 'Hashed, not compared'; why = 'Every file was hashed (SHA-256), but the blobs carry no sha256 metadata to compare with, so the content was not verified end to end. Blobs that have a sha256 metadata value are verified automatically.'; }
       A.cards.push({ label: 'Data integrity', icon: 'integrity', value: val, sub: PL.int(st.filesOk) + ' files transferred', rating: lv, why: why });
     }
 
@@ -588,7 +603,7 @@
     A.cards.forEach(function (c) { grid.appendChild(scoreCard(c)); });
     wrap.appendChild(balance(grid, 4));
     if (A.points.length) wrap.appendChild(h('div', { class: 'rpt-meaning' }, h('h3', null, 'What this means'), h('ul', { class: 'rpt-findings' }, A.points.map(function (x) { return h('li', { class: x[0] }, x[1]); }))));
-    if (opts.compact) wrap.appendChild(h('div', { class: 'rpt-legend' }, h('span', { class: 'rpt-small' }, 'Ratings:'), Object.keys(RATING).map(function (k) { return rateChip(k); }), h('span', { class: 'rpt-small' }, 'Point at a rating for the reason. The full report adds the rules, recommendations and the Azure-side evidence.')));
+    if (opts.compact) wrap.appendChild(h('div', { class: 'rpt-legend' }, h('span', { class: 'rpt-small' }, 'Ratings:'), Object.keys(RATING).map(function (k) { return rateChip(k); }), h('span', { class: 'rpt-small' }, 'Point at a rating for the reason. The conclusion is further down; the full report adds the rating rules and the Azure-side evidence.')));
     if (!opts.compact && A.secConclusion) wrap.appendChild(h('p', { class: 'rpt-small' }, 'Recommendations and the time needed to move your data: section ' + A.secConclusion + '. Rating rules and terms: "How to read this report" below.'));
     return wrap;
   }
@@ -722,13 +737,13 @@
     });
     const fails = runs.filter(function (x) { return x.d.stats.filesFailed || x.run.status !== 'completed'; });
     if (fails.length) points.push(['bad', fails.map(function (x) { return cap(x.name); }).join(', ') + ' did not complete cleanly, which weakens the comparison.']);
-    return { cards: cards, points: points, headline: headline || 'Results side by side', tone: fails.length ? 'warn' : 'ok', label: fails.length ? 'Check the runs' : 'Comparison' };
+    return { cards: cards, points: points, headline: headline || 'Results side by side', tone: fails.length ? 'warn' : 'info', label: fails.length ? 'Check the runs' : 'Comparison' };
   }
 
   function compareSummary(CA, runs) {
     const wrap = h('section', { class: 'rpt-summary' });
     wrap.appendChild(h('div', { class: 'rpt-verdict ' + CA.tone },
-      h('div', { class: 'rpt-verdict-ico' }, CA.tone === 'ok' ? '\u2713' : '!'),
+      h('div', { class: 'rpt-verdict-ico' }, CA.tone === 'ok' ? '\u2713' : CA.tone === 'info' ? '\u21c4' : '!'),
       h('div', { class: 'rpt-verdict-body' },
         h('div', { class: 'rpt-verdict-label' }, 'Executive summary \u00b7 ' + runs.length + ' runs compared'),
         h('h2', null, CA.headline),
@@ -744,6 +759,7 @@
     R._charts = [];
     const run = bundle.run;
     if (run.kind === 'recorder') return R.renderRecorder(root, bundle, ctx);
+    if (run.kind === 'capture') return R.renderCapture(root, bundle, ctx);
     const d = R.derive(run);
     const tc = tcInfo(run);
     const st = d.stats;
@@ -1165,7 +1181,7 @@
     const byApi = {};
     apiSeries.forEach(function (x) { x.points.forEach(function (p) { if (!p.total) return; byApi[x.dims.apiname] = byApi[x.dims.apiname] || {}; byApi[x.dims.apiname][p.t] = (byApi[x.dims.apiname][p.t] || 0) + p.total; }); });
     const apis = Object.keys(byApi);
-    const allReqs = run.kind === 'recorder' ? [] : toolEvents(run, d);
+    const allReqs = run.kind === 'recorder' || run.kind === 'capture' ? [] : toolEvents(run, d);
     const reqs = allReqs.filter(function (r) { return !r.net; }), netFailed = allReqs.filter(function (r) { return r.net; });
     const lag = estimateLag(reqs, byApi, minutes);
     const lagMs = lag && lag.lo > 0 ? lag.mid * 1000 : 0;
@@ -1304,6 +1320,7 @@
   }
 
   function reconcile(run, d, minutes, ing, egr, trx, byApi, reqs, lag, netFailed) {
+    if (run.kind === 'capture') return note('These are the minutes Azure Monitor recorded for the whole storage account (every caller, not only the requests that match the capture filter). The application\'s own requests are counted request by request from the logs in the sections above. Azure stamps storage minutes after aggregating them, so traffic can appear about a minute later here than it happened.', 'info');
     if (run.kind === 'recorder') return note('An application session has no request ledger of its own (the application issues the requests), so there is nothing to reconcile one-to-one; the minutes above are the Azure view of the session. Azure stamps storage minutes after aggregating them, so application traffic can appear about a minute after it happened (synthetic runs measure this delay exactly). Use the request-level logs for exact request times and to attribute requests by caller IP and user agent.', 'info');
     if (!reqs.length || !minutes.length) return h('div');
     const L = lag && lag.lo > 0 ? lag.mid * 1000 : 0;
@@ -1383,7 +1400,7 @@
     const p = {
       tenantId: s.tenantId, subscriptionId: s.subscriptionId, resourceGroup: s.resourceGroup, account: (run.target && run.target.accountName) || s.account,
       blobId: ref.resourceId ? ref.resourceId + '/blobServices/default' : '',
-      workspaceCustomerId: ref.workspaceId, runId: run.kind === 'recorder' ? '' : run.runId,
+      workspaceCustomerId: ref.workspaceId, runId: run.kind === 'recorder' || run.kind === 'capture' ? '' : run.runId,
       from: a.toISOString().replace('.000', ''), to: b.toISOString().replace('.000', '')
     };
     const cmds = kind === 'logs' ? PLCMD.logsExport(p) : PLCMD.metricsExport(p);
@@ -1490,17 +1507,20 @@
   function logsSection(num, bundle, d, ctx) {
     const run = bundle.run;
     const rec = run.kind === 'recorder';
+    const capt = run.kind === 'capture';
     const src = logSource(bundle);
-    const sec = section(num, 'Request-level ' + (rec ? 'evidence' : 'correlation') + ' (' + src.name + ')', rec ? 'Every request Azure Storage logged for the account during the session: what the application (and anything else) actually sent, with the service\'s own timings.' : 'Each request the tool sent carries a unique x-ms-client-request-id; Azure Storage logs it with its own timings, so client and server views can be joined one-to-one.', src.classic ? 'container' : 'log-analytics');
+    const sec = capt ? section(num, 'Requests as Azure Storage logged them (' + src.name + ')', 'The individual requests behind the figures above, one row per request, with the service\'s own timings.', 'log-analytics')
+      : section(num, 'Request-level ' + (rec ? 'evidence' : 'correlation') + ' (' + src.name + ')', rec ? 'Every request Azure Storage logged for the account during the session: what the application (and anything else) actually sent, with the service\'s own timings.' : 'Each request the tool sent carries a unique x-ms-client-request-id; Azure Storage logs it with its own timings, so client and server views can be joined one-to-one.', src.classic ? 'container' : 'log-analytics');
     if (d.isFs) { sec.appendChild(note('Not applicable for an on-premises file-system target.')); return sec; }
     const rows = PL.logRows(src.doc);
     if (!rows.length) {
-      sec.appendChild(note(src.doc ? 'The attached ' + src.what + ' result has no rows yet (logs can take ' + (src.classic ? 'up to an hour' : '5-10 minutes') + ' to arrive). Fetch again later.' : 'Request logs have not been attached to this run yet. They need either a diagnostic setting that sends the blob logs to Log Analytics (set-up guide), or Storage Analytics logging, which the tool reads with the account key once your Azure team has turned it on.', 'warn'));
+      sec.appendChild(note(capt ? (src.doc ? 'No request rows matched the capture in the logs read so far.' : 'The request rows have not been read yet: they are fetched together with the analysis, once Azure has published the logs.') : src.doc ? 'The attached ' + src.what + ' result has no rows yet (logs can take ' + (src.classic ? 'up to an hour' : '5-10 minutes') + ' to arrive). Fetch again later.' : 'Request logs have not been attached to this run yet. They need either a diagnostic setting that sends the blob logs to Log Analytics (set-up guide), or Storage Analytics logging, which the tool reads with the account key once your Azure team has turned it on.', 'warn'));
       if (ctx.azureActions) sec.appendChild(ctx.azureActions('logs'));
-      sec.appendChild(collectCommands(run, ctx, 'logs', bundle));
+      if (!capt) sec.appendChild(collectCommands(run, ctx, 'logs', bundle));
       return sec;
     }
     if (src.classic) sec.appendChild(note(CLASSIC_NOTE, 'info'));
+    if (run.kind === 'capture' && R.captureLogs) { R.captureLogs(sec, rows, src.doc); if (ctx.azureActions) sec.appendChild(ctx.azureActions('logs')); return sec; }
     if (rec) { recorderLogs(sec, rows, run.runId); if (ctx.azureActions) sec.appendChild(ctx.azureActions('logs')); return sec; }
     const byCrid = {};
     rows.forEach(function (r) { if (r.ClientRequestId) byCrid[r.ClientRequestId] = r; });
@@ -1748,6 +1768,51 @@
     });
   };
 
+  // Assessment of a recorder session in the shape of R.assess, so its report has an executive summary and a conclusion.
+  R.recorderAssess = function (bundle) {
+    const run = bundle.run, at = R.attempts(run), app = run.application || 'the application', App = app.charAt(0).toUpperCase() + app.slice(1);
+    const blobs = run.blobEvents || [];
+    const A = { run: run, bundle: bundle, kind: 'recorder', cards: [], points: [], recs: [], targets: [] };
+    const dist = function (k) { return PL.dist(at.map(function (a) { return a[k]; }).filter(function (v) { return isFinite(v); })); };
+    const ack = dist('ackMs'), dl = dist('downloadMs'), asy = dist('asyncServerMs');
+    const errors = PL.sum(at, function (a) { return a.errors; }), retries = PL.sum(at, function (a) { return a.retries; });
+    const timed = function (label, x, why) {
+      if (!x) return;
+      A.cards.push({ label: label, icon: 'stopwatch', value: PL.ms(x.p50) + ' median', sub: 'fastest ' + PL.ms(x.min) + ' \u00b7 slowest ' + PL.ms(x.max) + ' \u00b7 ' + x.n + ' attempt' + (x.n === 1 ? '' : 's'), chip: { text: 'Measured', cls: 'r-info' }, why: why });
+    };
+    A.cards.push({ label: 'Attempts recorded', icon: 'recorder', value: PL.int(at.length), sub: PL.int((run.events || []).length) + ' tester events \u00b7 ' + PL.int(run.users || 1) + ' user(s)', chip: { text: 'Session', cls: 'r-info' }, why: 'Each attempt starts with a User action started click.' });
+    timed('Action to acknowledgement', ack, 'From the User action started click to the click when ' + app + ' showed its acknowledgement.');
+    timed('Action to completed download', dl, 'From the User action started click to the click when the download had finished for the user.');
+    timed('Action to data committed in Azure', asy, 'From the User action started click to the Creation-Time Azure gave the last new blob of the attempt (Azure clock, corrected by the measured clock offset; 1-second resolution).');
+    A.cards.push({ label: 'Errors and retries', icon: 'shield', value: errors || retries ? PL.int(errors) + ' errors, ' + PL.int(retries) + ' retries' : 'None', sub: 'as recorded by the testers', rating: errors ? 'poor' : retries ? 'fair' : 'excellent', why: errors ? 'The testers recorded application errors.' : retries ? 'The testers recorded retries but no errors.' : 'No error or retry was recorded.' });
+    if (!at.length) {
+      A.verdict = { tone: 'warn', label: 'No timings', title: 'No attempts were recorded', text: 'The session has no User action started events, so no user timing can be computed. Record each attempt with the buttons (or keys) while the testers work.' };
+      A.recs.push(['info', 'In the next session, press S when a user starts an action, and A or D when ' + app + ' has finished it.']);
+      return A;
+    }
+    let title;
+    if (ack && asy) title = App + ' acknowledged in ' + PL.ms(ack.p50) + ' and the data was in Azure after ' + PL.ms(asy.p50) + ' (median)';
+    else if (ack) title = App + ' acknowledged user actions in ' + PL.ms(ack.p50) + ' (median of ' + ack.n + ')';
+    else if (dl) title = 'Downloads completed for the user in ' + PL.ms(dl.p50) + ' (median of ' + dl.n + ')';
+    else if (asy) title = 'Data was committed in Azure ' + PL.ms(asy.p50) + ' after the user action (median)';
+    else title = PL.int(at.length) + ' attempt' + (at.length === 1 ? '' : 's') + ' recorded';
+    const sent = ['The testers recorded ' + PL.int(at.length) + ' attempt' + (at.length === 1 ? '' : 's') + ' in ' + app + ' (' + PL.dur(run.durationMs) + ').'];
+    if (ack) sent.push('A user waited ' + PL.ms(ack.p50) + ' for the acknowledgement typically, and ' + PL.ms(ack.max) + ' at worst.');
+    if (dl) sent.push('Downloads took ' + PL.ms(dl.p50) + ' typically, ' + PL.ms(dl.max) + ' at worst.');
+    if (asy) sent.push('The data was committed in Azure ' + PL.ms(asy.p50) + ' after the action typically.');
+    sent.push(errors ? PL.int(errors) + ' application error(s) were recorded.' : 'No application errors were recorded.');
+    A.verdict = { tone: errors ? 'bad' : retries ? 'warn' : 'ok', label: errors ? 'Errors recorded' : retries ? 'Retries recorded' : 'Completed', title: title, text: sent.join(' ') };
+    if (ack && asy && asy.p50 > ack.p50 + 1000) A.points.push(['info', App + ' confirmed the action before the data reached Azure: it writes in the background. The user waited ' + PL.ms(ack.p50) + '; Azure had the data after ' + PL.ms(asy.p50) + '.']);
+    if (run.target && run.target.accountName) A.points.push([blobs.length ? 'ok' : 'warn', blobs.length ? PL.int(blobs.length) + ' blob(s) (' + PL.bytes(PL.sum(blobs, function (b) { return b.size; })) + ') appeared in the watched container during the session.' : 'No new blob appeared in the watched container during the session.']);
+    if (dl && dl.n > 1) A.points.push(['info', 'The slowest download took ' + PL.ms(dl.max) + ' for the user, ' + PL.num(dl.max / Math.max(1, dl.p50), 1) + ' times the typical one.']);
+    if (errors) A.points.push(['bad', PL.int(errors) + ' error(s) were recorded; the notes in the attempts table say what the testers saw.']);
+    if (!asy && run.target && run.target.accountName) A.recs.push(['warn', 'No upload reached the watched container: check that the watcher prefix matches the folder ' + app + ' writes to.']);
+    if (errors) A.recs.push(['bad', 'Look at the attempts with errors, and capture the same window with an activity capture to see the failed requests in the Azure logs.']);
+    A.recs.push(['info', 'Capture the same time window with an activity capture (App-driven tests) to see every request ' + app + ' made on the storage account and how long Azure Storage took for each.']);
+    if (!bundle.azureMetrics) A.recs.push(['info', 'Attach the Azure Monitor metrics of the session window (section Azure Storage evidence) so the session is confirmed by Azure.']);
+    return A;
+  };
+
   R.renderRecorder = function (root, bundle, ctx) {
     R._charts = [];
     R._secNo = 0;
@@ -1766,6 +1831,8 @@
         ['Container', run.target ? run.target.accountName + ' / ' + run.target.container : 'not watched'], ['Concurrent users', run.users || 1]]
     }));
     if (ctx.toolbar) doc.appendChild(ctx.toolbar);
+    const RA = R.recorderAssess(bundle);
+    doc.appendChild(summaryBlock(RA));
     const at = R.attempts(run);
     const s1 = section('1', 'Key results', 'Per attempt: user action to application acknowledgement, to completed download, and to the blob being committed in Azure Storage.');
     const ack = PL.dist(at.map(function (a) { return a.ackMs; }));
@@ -1782,7 +1849,7 @@
     const s2 = section('2', 'Attempts', 'One row per attempt. Times are measured from the "User action started" click.');
     s2.appendChild(table([
       { label: '#', value: function (a) { return a.attempt; }, num: true },
-      { label: 'Test case', value: function (a) { return a.testCase; } },
+      { label: 'Test case', value: function (a) { return appCase(a.testCase); } },
       { label: 'Users', value: function (a) { return a.users; }, num: true },
       { label: 'Files', value: function (a) { return a.fileCount; }, num: true },
       { label: 'Size', value: function (a) { return a.totalBytes ? PL.bytes(a.totalBytes) : ''; }, num: true },
@@ -1828,10 +1895,11 @@
       { label: 'UTC', value: function (e) { return (e.utc || '').substring(11, 23); }, sort: function (e) { return e.t; } },
       { label: 'Attempt', value: function (e) { return e.attempt; }, num: true },
       { label: 'Event', value: function (e) { return e.label || e.type; } },
-      { label: 'Test case', value: function (e) { return e.testCase; } },
+      { label: 'Test case', value: function (e) { return appCase(e.testCase); } },
       { label: 'Detail', value: function (e) { return [e.text, e.fileCount ? e.fileCount + ' files' : '', e.totalBytes ? PL.bytes(e.totalBytes) : ''].filter(Boolean).join(' \u00b7 '); }, cls: 'wrap' }
     ], evs, { compact: true }));
     doc.appendChild(s7);
+    doc.appendChild(conclusionSection(RA));
     doc.appendChild(evidenceSection('8', bundle, d, ctx));
     doc.appendChild(footer(ctx.data));
     R.drawCharts();
@@ -1846,31 +1914,56 @@
     PL.clear(root);
     const doc = h('div', { class: 'rpt' });
     root.appendChild(doc);
-    const runs = bundles.map(function (b) { return { b: b, run: b.run, d: R.derive(b.run) }; }).filter(function (x) { return x.run.kind !== 'recorder'; });
-    const label = function (x) { return (x.d.isFs ? 'On-prem' : 'Azure') + ' \u00b7 ' + (x.run.testCase || '') + ' \u00b7 ' + x.run.runId.substring(0, 15); };
+    const runs = bundles.filter(function (b) { return b.run.kind !== 'recorder'; }).map(function (b) { return { b: b, run: b.run, d: b.run.kind === 'capture' ? R.captureDerive(b) : R.derive(b.run) }; });
+    const where = function (x) { return x.d.isFs ? 'On-prem' : x.d.capture ? 'App on Azure' : 'Azure'; };
+    const label = function (x) { return where(x) + ' \u00b7 ' + tcInfo(x.run).title + ' \u00b7 ' + x.run.runId.substring(0, 15); };
     doc.appendChild(cover({
       customer: (runs[0] && runs[0].run.customer) || '', eyebrow: 'Comparison report', title: runs.length + ' runs compared',
       subtitle: 'Side-by-side results measured by the same tool. The first run is the baseline for the differences shown.', generated: ctx.generatedUtc,
       meta: runs.slice(0, 6).map(function (x, i) { return [(i === 0 ? 'Baseline' : 'Run ' + (i + 1)), x.run.name + ' (' + x.run.runId + ')']; })
     }));
     if (ctx.toolbar) doc.appendChild(ctx.toolbar);
-    if (!runs.length) { doc.appendChild(note('Select synthetic test runs to compare.')); return doc; }
-    runs.forEach(function (x, i) { x.name = i === 0 ? 'the baseline' : 'Run ' + (i + 1) + ' (' + (x.d.isFs ? 'on-premises' : 'Azure') + ')'; });
+    if (!runs.length) { doc.appendChild(note('Select test runs or application captures to compare.')); return doc; }
+    runs.forEach(function (x, i) { x.name = i === 0 ? 'the baseline' : 'Run ' + (i + 1) + ' (' + (x.d.isFs ? 'on-premises' : x.d.capture ? 'the application on Azure' : 'Azure') + ')'; });
     const CA = compareAssess(runs);
     doc.appendChild(compareSummary(CA, runs));
     const s1 = section('1', 'Like-for-like check', 'Differences in client, dataset or parameters that affect comparability are flagged.');
     const fp = runs.map(function (x) { return x.d.fingerprint ? x.d.fingerprint.id : '-'; });
-    const client = runs.map(function (x) { return (x.run.environment && x.run.environment.computerName) || '-'; });
-    const conc = runs.map(function (x) { return ((x.run.plan && x.run.plan.virtualUsers) || []).map(function (v) { return v.concurrency; }).join('+') || (x.run.plan && x.run.plan.concurrency) || '-'; });
+    const client = runs.map(function (x) { return x.d.capture ? x.d.clientLabel : (x.run.environment && x.run.environment.computerName) || '-'; });
+    const conc = runs.map(function (x) { return x.d.capture ? x.d.concLabel : ((x.run.plan && x.run.plan.virtualUsers) || []).map(function (v) { return v.concurrency; }).join('+') || (x.run.plan && x.run.plan.concurrency) || '-'; });
     const same = function (arr) { return arr.every(function (v) { return v === arr[0]; }); };
+    // The files each run read, from its own ledger: count, size and the SHA-256 of the bytes read.
+    const fileSets = runs.map(function (x) {
+      if (x.d.capture) return null;
+      const m = {};
+      (x.run.files || []).forEach(function (f) { if (f.ok && f.name && !m[f.source || f.name]) m[f.source || f.name] = { bytes: f.bytes || 0, sha: f.sha256 || '' }; });
+      return Object.keys(m).length ? m : null;
+    });
+    const filesLabel = fileSets.map(function (m) { if (!m) return '-'; const ks = Object.keys(m); return PL.int(ks.length) + ' files, ' + PL.bytes(PL.sum(ks, function (k) { return m[k].bytes; })); });
+    const baseSet = fileSets[0], baseHashes = baseSet ? Object.keys(baseSet).map(function (k) { return baseSet[k].sha; }).filter(Boolean) : [];
+    let content = null;
+    if (baseSet && baseHashes.length === Object.keys(baseSet).length && fileSets.slice(1).some(Boolean)) {
+      content = fileSets.map(function (m, i) {
+        if (i === 0) return { text: 'baseline: ' + PL.int(baseHashes.length) + ' files hashed', ok: true };
+        if (!m) return { text: 'not applicable', ok: true };
+        const have = {};
+        Object.keys(m).forEach(function (k) { if (m[k].sha) have[m[k].sha] = true; });
+        const found = baseHashes.filter(function (s) { return have[s]; }).length;
+        return { text: PL.int(found) + ' of ' + PL.int(baseHashes.length) + ' identical' + (Object.keys(m).length !== baseHashes.length ? ' (' + PL.int(Object.keys(m).length) + ' files read)' : ''), ok: found === baseHashes.length && Object.keys(m).length === baseHashes.length };
+      });
+    }
+    const contentSame = content ? content.every(function (c) { return c.ok; }) : null;
+    const aspects = [['Client machine', client]];
+    if (fp.some(function (v) { return v !== '-'; })) aspects.push(['Dataset fingerprint', fp]);
+    if (fileSets.some(Boolean)) aspects.push(['Files read (per iteration)', filesLabel]);
+    if (content) aspects.push(['Same content (SHA-256 of the bytes read)', content.map(function (c) { return c.text; }), contentSame]);
+    aspects.push(['Parallelism', conc.map(String)], ['Mode', runs.map(function (x) { return x.run.mode; })], ['Iterations', runs.map(function (x) { return String((x.run.plan && x.run.plan.iterations) || '-'); })]);
     s1.appendChild(table([
       { label: 'Aspect', value: function (r) { return r[0]; } },
       { label: 'Values', value: function (r) { return r[1].join('  |  '); }, cls: 'wrap' },
-      { label: 'Comparable', render: function (r) { return same(r[1]) ? badge('same', 'ok') : badge('differs', 'warn'); }, value: function (r) { return same(r[1]); } }
-    ], [
-      ['Client machine', client], ['Dataset fingerprint', fp], ['Parallelism', conc.map(String)],
-      ['Mode', runs.map(function (x) { return x.run.mode; })], ['Iterations', runs.map(function (x) { return String(x.run.plan && x.run.plan.iterations); })]
-    ], { sortable: false }));
+      { label: 'Comparable', render: function (r) { return (r.length > 2 ? r[2] : same(r[1])) ? badge('same', 'ok') : badge('differs', 'warn'); }, value: function (r) { return r.length > 2 ? r[2] : same(r[1]); } }
+    ], aspects, { sortable: false }));
+    if (content) s1.appendChild(note(contentSame ? 'Every file the baseline read was read by the other run(s) with identical content: the SHA-256 of the bytes read matches file by file, so both sides served the same documents.' : 'The runs did not read the same documents (the SHA-256 of the bytes read differs or files are missing), so part of the difference can come from the files rather than the storage.', contentSame ? 'ok' : 'warn'));
     doc.appendChild(s1);
     const s2 = section('2', 'Results side by side', '');
     const metrics = [];
@@ -1896,7 +1989,7 @@
     const cols = [{ label: 'Metric', value: function (m) { return m.name; } }];
     runs.forEach(function (x, i) {
       cols.push({
-        label: [ico(x.d.isFs ? 'file-share' : 'storage-account', 16), (i === 0 ? 'Baseline' : 'Run ' + (i + 1)) + ' \u00b7 ' + (x.d.isFs ? 'On-prem' : 'Azure')], num: true, title: x.run.runId,
+        label: [ico(x.d.isFs ? 'file-share' : 'storage-account', 16), (i === 0 ? 'Baseline' : 'Run ' + (i + 1)) + ' \u00b7 ' + where(x)], num: true, title: x.run.runId,
         render: function (m) {
           const v = m.get(x), b = m.get(runs[0]);
           if (isNaN(v)) return '-';
@@ -1921,19 +2014,21 @@
     if (lat.length) s2.appendChild(card('Median request latency', chart(PLC.hbars, { rows: lat, format: PL.ms, axisFormat: msAxis, labelWidth: 210 })));
     doc.appendChild(s2);
     const s3 = section('3', 'Notes on comparability', '');
-    s3.appendChild(note('A shared on-premises array or file server serves other workloads at the same time, so its results here are indicative of what this client experienced during the test window, not a dedicated-capacity benchmark. Azure results reflect the network path from this client (latency, bandwidth, proxy) as much as the storage service itself; compare runs taken from the same client and with the same dataset fingerprint.'));
+    s3.appendChild(note('A shared on-premises array or file server serves other workloads at the same time, so its results here are indicative of what this client experienced during the test window, not a dedicated-capacity benchmark. Azure results reflect the network path from this client (latency, bandwidth, proxy) as much as the storage service itself; compare runs taken from the same client and with the same files (section 1 compares their SHA-256).'));
+    if (runs.some(function (x) { return x.d.capture; })) s3.appendChild(note('Application captures are measured by Azure Storage itself from its request logs: throughput is the bytes the application moved divided by the time it had transfers running, and request times are DurationMs as logged at the storage front end (the network between the application server and Azure is included; the time between the application and its users is not). Tool runs are measured on the client. Use the same documents and a comparable load for a fair comparison.', 'info'));
     if (runs.some(function (x) { return x.d.isFs && x.d.dirs.some(function (ds) { return ds.direction === 'read'; }); })) {
       const writes = runs.some(function (x) { return !(x.run.plan && x.run.plan.readOnly); });
       s3.appendChild(note('On-premises reads can be served from the Windows file cache or the array cache when the files were ' + (writes ? 'written or read' : 'read') + ' shortly before, so on-premises read figures can overstate what the disks deliver; Azure downloads always cross the network.' + (writes ? ' On-premises writes use write-through (FlushFileBuffers), so like Azure uploads they reflect a durable storage acknowledgement.' : ''), 'warn'));
     }
     doc.appendChild(s3);
     const s4 = section('4', 'Conclusion', 'What the comparison shows, in plain words.');
-    const differs = !same(client) || !same(fp);
-    s4.appendChild(card('Overall', h('div', { class: 'rpt-concl' }, h('div', null, h('span', { class: 'rpt-rate ' + toneCls(CA.tone) }, CA.label), h('b', null, ' ' + CA.headline)), h('p', null, CA.points.map(function (x) { return x[1]; }).join(' ')))));
+    const differs = !same(client) || !same(fp) || contentSame === false;
+    s4.appendChild(card('Overall', h('div', { class: 'rpt-concl' }, h('div', null, h('span', { class: 'rpt-rate ' + toneCls(CA.tone) }, CA.label), h('b', null, ' ' + CA.headline)), h('p', null, CA.points.map(function (x) { return x[1]; }).concat(contentSame ? ['Both sides served the same ' + PL.int(baseHashes.length) + ' files (identical SHA-256), read with the same test settings' + (same(client) ? ' from the same computer' : '') + '.'] : []).join(' ')))));
     const recs = [];
-    if (differs) recs.push(['warn', 'The runs differ in client machine or dataset (section 1), so part of the difference may come from the test set-up rather than the storage. Repeat with the same client and the same files for a like-for-like result.']);
-    recs.push(['info', 'Repeat each side at least three times at a similar time of day; differences smaller than the spread of the repeats are not meaningful.']);
-    if (runs.some(function (x) { return !x.d.isFs; })) recs.push(['info', 'For the Azure runs, attach Azure Monitor metrics and request logs to show whether the network path or the storage service set the pace.']);
+    if (differs) recs.push(['warn', 'The runs differ in client machine or files (section 1), so part of the difference may come from the test set-up rather than the storage. Repeat with the same client and the same files for a like-for-like result.']);
+    if (runs.some(function (x) { return !x.d.capture && ((x.run.plan && x.run.plan.iterations) || 1) < 3; })) recs.push(['info', 'Repeat each side at least three times at a similar time of day; differences smaller than the spread of the repeats are not meaningful.']);
+    else recs.push(['info', 'Each side was repeated ' + runs.map(function (x) { return (x.run.plan && x.run.plan.iterations) || 1; }).join(' and ') + ' times. Run both sides again at a busy time of day as well: shared storage and networks are slower under load.']);
+    if (runs.some(function (x) { return !x.d.isFs && !x.d.capture && !x.b.azureMetrics; })) recs.push(['info', 'For the Azure runs, attach Azure Monitor metrics and request logs to show whether the network path or the storage service set the pace.']);
     s4.appendChild(card('Recommendations', h('ol', { class: 'rpt-recs' }, recs.map(function (r) { return h('li', { class: r[0] }, r[1]); }))));
     doc.appendChild(s4);
     doc.appendChild(footer(ctx.data));
@@ -1964,9 +2059,10 @@
       const getRun = r.runGzB64 ? gunzip(r.runGzB64) : Promise.resolve(PL.b64ToBytes(r.runB64));
       const getLogs = r.azureLogsGzB64 ? gunzip(r.azureLogsGzB64).then(function (b) { return JSON.parse(utf8(b)); }) : Promise.resolve(r.azureLogs);
       const getClassic = r.classicLogsGzB64 ? gunzip(r.classicLogsGzB64).then(function (b) { return JSON.parse(utf8(b)); }) : Promise.resolve(r.classicLogs || null);
-      return Promise.all([getRun, getLogs, getClassic]).then(function (res) {
+      const getActivity = r.azureActivityGzB64 ? gunzip(r.azureActivityGzB64).then(function (b) { return JSON.parse(utf8(b)); }) : Promise.resolve(r.azureActivity || null);
+      return Promise.all([getRun, getLogs, getClassic, getActivity]).then(function (res) {
         const bytes = res[0];
-        const bundle = { runId: r.runId, runSha256: r.runSha256, run: JSON.parse(utf8(bytes)), azureMetrics: r.azureMetrics, azureLogs: res[1], classicLogs: res[2], notes: r.notes, azureResource: r.azureResource, verified: null, rawBytes: bytes };
+        const bundle = { runId: r.runId, runSha256: r.runSha256, run: JSON.parse(utf8(bytes)), azureMetrics: r.azureMetrics, azureLogs: res[1], classicLogs: res[2], azureActivity: res[3], notes: r.notes, azureResource: r.azureResource, verified: null, rawBytes: bytes };
         bundles[i] = bundle;
         return PL.sha256Hex(bytes).then(function (hex) { bundle.verified = hex === r.runSha256; }).catch(function () { bundle.verified = null; });
       });
@@ -2042,6 +2138,14 @@
       { label: 'by_operation', value: function (m) { return Object.keys(m.byOp || {}).map(function (k) { return k + '=' + m.byOp[k]; }).join(' '); } },
       { label: 'by_phase', value: function (m) { return Object.keys(m.byPhase || {}).map(function (k) { return k + '=' + m.byPhase[k]; }).join(' '); } }
     ]);
+  };
+
+  // Building blocks for capture.js (application activity captures), which renders with the same look.
+  R._ = {
+    section: section, card: card, chart: chart, badge: badge, cover: cover, footer: footer, code: code, toneCls: toneCls,
+    rateRatio: rateRatio, rateBelow: rateBelow, msAxis: msAxis, azureSection: azureSection, logsSection: logsSection,
+    conclusionSection: conclusionSection, evidenceSection: evidenceSection, environmentSection: environmentSection,
+    compareSummary: compareSummary, OPCOLOR: OPCOLOR, DIRCOLOR: DIRCOLOR
   };
 
   global.PLR = R;
