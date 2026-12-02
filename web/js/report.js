@@ -75,6 +75,18 @@
     return sec;
   }
   R._secNo = 0;
+  // Activity log actions (data/audit.log), as the Settings tab and the scorecard name them.
+  R.AUDIT_LABELS = {
+    'tool.start': 'Tool started', 'tool.stop': 'Tool stopped', 'azure.signin': 'Azure sign-in', 'azure.inspect': 'Account read',
+    'target.connect': 'Target connected', 'target.clear': 'Target cleared', 'run.start': 'Test started', 'run.end': 'Test finished',
+    'run.cancel': 'Test cancelled', 'run.delete': 'Run deleted', 'capture.start': 'Capture started', 'capture.stop': 'Capture saved',
+    'capture.discard': 'Capture discarded', 'capture.create': 'Capture of a window', 'recorder.start': 'Recorder started',
+    'recorder.stop': 'Recorder saved', 'recorder.discard': 'Recorder discarded', 'evidence.request': 'Azure evidence',
+    'evidence.import': 'Evidence imported', 'evidence.clear': 'Evidence cleared', 'notes.save': 'Notes saved', 'tags.bulk': 'Tags changed',
+    'report.build': 'Report', 'report.compare': 'Comparison report', 'report.scorecard': 'PoC scorecard', 'aipack.build': 'AI pack',
+    'aipack.download': 'AI pack downloaded', 'poc.save': 'PoC plan saved', 'poc.delete': 'PoC plan deleted', 'plan.save': 'Plan saved',
+    'plan.delete': 'Plan deleted', 'settings.save': 'Settings saved', 'headless.start': 'Unattended start', 'headless.end': 'Unattended end'
+  };
   function card(title, body, extra) {
     return h('div', { class: 'rpt-card' + (extra ? ' ' + extra : '') }, title ? h('h3', null, title) : null, body);
   }
@@ -207,6 +219,8 @@
     d.samples = run.samples || [];
     d.windows = run.windows || [];
     d.stats = run.stats || {};
+    // Latency and IOPS tests have no files: a read that failed for good is a failed attempt that was not retried.
+    d.opsFailed = run.kind !== 'capture' && (run.mode === 'latency' || run.mode === 'iops') ? PL.sum(d.stats.operations || [], function (o) { return Math.max(0, (o.failed || 0) - (o.retried || 0)); }) : 0;
     d.t0 = Date.parse((run.measurement && run.measurement.anchorUtc) || run.startUtc);
     d.abs = function (ms) { return d.t0 + ms; };
     d.measured = d.ops.filter(function (o) { return o.phase === 'measure'; });
@@ -385,7 +399,7 @@
     A.split = d.isFs ? null : timeSplit(bundle, d);
     const tcp = PL.dist(p.tcpMs || []), rtt = tcp ? tcp.min : NaN;
     const cpu = cpuLoad(d);
-    const failed = st.filesFailed || 0, errs = st.requestErrors || 0, retr = st.retries || 0, thr = st.throttled || 0;
+    const failed = st.filesFailed || 0, lost = d.opsFailed || 0, errs = st.requestErrors || 0, retr = st.retries || 0, thr = st.throttled || 0;
     const where = d.isFs ? (run.target.label || 'on-premises storage') : 'Azure Blob Storage';
     const client = (run.environment && run.environment.computerName) || 'this computer';
     const isTarget = function (dir) { return dir === 'upload' || dir === 'write' ? tgt.uploadMiBps : tgt.downloadMiBps; };
@@ -464,10 +478,10 @@
     }
     if (!d.isFs && tcp) A.cards.push({ label: 'Network round trip', icon: 'round-trip', value: PL.ms(rtt), sub: 'TCP connect' + (p.addressClass ? ' to a ' + p.addressClass + ' endpoint' : '') + (p.tlsProtocol ? ' \u00b7 ' + tlsLabel(p.tlsProtocol) : ''), rating: rateBelow(rtt, [10, 30, 80]), why: 'Best of ' + tcp.n + ' connections opened before the test.' });
     let rel = 'excellent', relWhy = 'No failed requests, no retries, no throttling.';
-    if (failed || run.status !== 'completed') { rel = 'poor'; relWhy = failed ? failed + ' transfer(s) failed after retries.' : 'The run did not complete (' + run.status + ').'; }
+    if (failed || lost || run.status !== 'completed') { rel = 'poor'; relWhy = failed ? failed + ' transfer(s) failed after retries.' : lost ? PL.int(lost) + ' request(s) failed and were not retried.' : 'The run did not complete (' + run.status + ').'; }
     else if (thr) { rel = 'fair'; relWhy = PL.int(thr) + ' request(s) were throttled (HTTP 503/500) and retried.'; }
     else if (errs || retr) { rel = 'good'; relWhy = PL.int(Math.max(errs, retr)) + ' request(s) failed at first and recovered on retry.'; }
-    A.cards.push({ label: 'Reliability', icon: 'shield', value: failed ? PL.int(failed) + ' failed' : errs ? PL.int(errs) + ' retried' : 'No errors', sub: PL.int(st.requests) + ' requests measured', rating: rel, why: relWhy });
+    A.cards.push({ label: 'Reliability', icon: 'shield', value: failed || lost ? PL.int(failed || lost) + ' failed' : errs ? PL.int(errs) + ' retried' : 'No errors', sub: PL.int(st.requests) + ' requests measured', rating: rel, why: relWhy });
     if (run.mode === 'files' && st.filesOk) {
       const checked = d.files.filter(function (f) { return f.ok && /^(verified|server-checked)/.test(f.integrity || ''); }).length;
       const mis = st.integrityMismatch || 0;
@@ -501,13 +515,15 @@
       A.cv = dd && dd.mean ? 100 * dd.stdev / dd.mean : NaN;
       A.cards.push({ label: 'Stability', icon: 'stability', value: 'CV ' + PL.pct(A.cv, 0), sub: its.length + ' repeats of the same workload', rating: rateBelow(A.cv, [10, 20, 35]), why: 'How much the repeats differ: low means the result can be trusted.' });
     }
+    const stab = A.stab = R.stability(run, d);
+    if (stab && !(A.cv >= 0)) A.cards.push({ label: 'Stability over time', icon: 'stability', value: 'CV ' + PL.pct(stab.cv, 0), sub: PL.int(stab.n) + ' slices of ' + stab.sliceText + ' \u00b7 slowest ' + stab.fmt(stab.worst.v), rating: stab.rating, why: 'How much the ' + stab.what + ' varied from one ' + stab.sliceText + ' slice of the test to the next: low means a steady path.' });
 
     // ---- verdict
     const missed = A.targets.filter(function (t) { return !t.met; });
     let tone = 'ok', label = 'Completed successfully';
     if (run.status !== 'completed') { tone = 'bad'; label = 'Did not complete'; }
     else if (st.integrityMismatch) { tone = 'bad'; label = 'Integrity problem'; }
-    else if (failed) { tone = 'bad'; label = 'Completed with failures'; }
+    else if (failed || lost) { tone = 'bad'; label = 'Completed with failures'; }
     else if (missed.length) { tone = 'warn'; label = 'Below target'; }
     else if (A.targets.length) label = 'Meets the targets';
     else if (thr || errs) { tone = 'warn'; label = 'Completed with retries'; }
@@ -518,6 +534,7 @@
     else sent.push(PL.int(st.requests) + ' small-object requests (' + PL.bytes(plan.objectBytes) + ') ran one at a time against ' + where + '.');
     if (run.status !== 'completed') sent.push('The run ' + run.status + (run.error ? ': ' + run.error : '') + '; the figures cover the part that completed.');
     else if (failed) sent.push(PL.int(failed) + ' transfer(s) failed after retries.');
+    else if (lost) sent.push(PL.int(lost) + ' of the ' + PL.int(st.requests) + ' requests failed and were not retried (for example a blob that no longer exists, or no permission to read it): see the errors.');
     else sent.push(errs || thr ? 'Every request eventually succeeded; ' + PL.int(Math.max(errs, retr)) + ' needed a retry' + (thr ? ' and ' + PL.int(thr) + ' were throttled' : '') + '.' : 'Every request succeeded on the first attempt.');
     if (A.targets.length) sent.push(A.targets.length === 1 ? (missed.length ? 'It misses the acceptance target (' + missed[0].name + ' ' + missed[0].actual + ', required ' + missed[0].target + ').' : 'It meets the acceptance target (' + A.targets[0].name + ' ' + A.targets[0].actual + ', required ' + A.targets[0].target + ').')
       : missed.length ? 'It misses ' + missed.length + ' of ' + A.targets.length + ' acceptance targets (' + missed.map(function (t) { return t.name + ' ' + t.actual + ', required ' + t.target; }).join('; ') + ').' : (A.targets.length === 2 ? 'It meets both acceptance targets.' : 'It meets all ' + A.targets.length + ' acceptance targets.'));
@@ -548,6 +565,8 @@
       }
     }
     if (A.cv >= 0) A.points.push([A.cv <= 20 ? 'ok' : 'warn', 'The ' + its.length + ' repeats agreed within ' + PL.pct(A.cv, 0) + ' (CV), so the result is ' + (A.cv <= 10 ? 'stable.' : A.cv <= 20 ? 'reasonably stable.' : 'variable: repeat it at a quieter time to confirm.')]);
+    if (stab && stab.drift <= -15) A.points.push(['warn', 'The ' + stab.what + ' fell during the test: the last third averaged ' + PL.pct(-stab.drift, 0) + ' less than the first (' + stab.fmt(stab.lastAvg) + ' against ' + stab.fmt(stab.firstAvg) + '). Throttling, a busier link or a cache that stopped helping can cause this; repeat the test for longer to see whether it settles.']);
+    else if (stab && stab.cv > 35) A.points.push(['warn', 'The ' + stab.what + ' varied a lot during the test (CV ' + PL.pct(stab.cv, 0) + ', from ' + stab.fmt(stab.worst.v) + ' to ' + stab.fmt(stab.best.v) + ' per ' + stab.sliceText + ' slice): the path was not steady.']);
     if (!d.isFs && tcp) A.points.push([rtt > 30 ? 'warn' : 'ok', 'The network round trip to Azure was ' + PL.ms(rtt) + ' (TCP connect)' + (rtt > 30 ? ': every request waits at least that long, so one transfer at a time feels it; parallel transfers hide it.' : '.')]);
     A.points.push([rel === 'excellent' ? 'ok' : rel === 'poor' ? 'bad' : 'warn', relWhy]);
 
@@ -735,7 +754,7 @@
         points.push([v <= vals[0] ? 'ok' : 'warn', opLabel(op) + ': typical request ' + PL.ms(v) + ' for ' + runs[i].name + ' against ' + PL.ms(vals[0]) + ' for the baseline (' + how + ').']);
       });
     });
-    const fails = runs.filter(function (x) { return x.d.stats.filesFailed || x.run.status !== 'completed'; });
+    const fails = runs.filter(function (x) { return x.d.stats.filesFailed || x.d.opsFailed || x.run.status !== 'completed'; });
     if (fails.length) points.push(['bad', fails.map(function (x) { return cap(x.name); }).join(', ') + ' did not complete cleanly, which weakens the comparison.']);
     return { cards: cards, points: points, headline: headline || 'Results side by side', tone: fails.length ? 'warn' : 'info', label: fails.length ? 'Check the runs' : 'Comparison' };
   }
@@ -862,6 +881,7 @@
     if (!nWin) s3.appendChild(note('The measurement window (' + PL.dur(st.windowMs) + ') is shorter than the 250 ms sampling interval, so no in-flight or CPU sample falls inside it; the charts show the samples around it.'));
     else if (nWin < 4) s3.appendChild(note('Only ' + nWin + ' sample(s) fall inside the ' + PL.dur(st.windowMs) + ' measurement window (in flight ' + PL.num(st.avgInflight, 1) + ', machine CPU ' + PL.pct(st.cpuAvg) + ') - too few to judge whether the client limited the result.'));
     else s3.appendChild(note('Average in-flight requests ' + PL.num(st.avgInflight, 1) + ' (peak ' + PL.int(st.peakInflight) + '). Client CPU averaged ' + PL.pct(st.cpuAvg) + ' (max ' + PL.pct(st.cpuMax) + ') during the windows' + cpuVerdict(d)));
+    if (A.stab) s3.appendChild(stabilityCard(A.stab, d));
     doc.appendChild(s3);
 
     // 4. Transfers
@@ -971,6 +991,71 @@
     return doc;
   };
 
+  // Stability over time of a sustained tool test: its throughput (operations per second for latency and IOPS tests) in
+  // equal slices of the measurement windows, from the cumulative counters sampled every 250 ms. Slices of 10 s (30 s from
+  // 5 minutes of measurement, 60 s from 30 minutes); null below a minute, below six slices, and for sweeps.
+  R.stability = function (run, dIn) {
+    if (!run || run.kind === 'capture' || run.kind === 'recorder' || (run.plan && run.plan.sweep)) return null;
+    const d = dIn || R.derive(run);
+    const sm = (d.samples || []).filter(function (x) { return x && x.t >= 0; }).slice().sort(function (a, b) { return a.t - b.t; });
+    const total = PL.sum(d.windows || [], function (w) { return Math.max(0, w.t1 - w.t0); });
+    if (sm.length < 8 || !(total >= 60000)) return null;
+    const slice = total >= 1800000 ? 60000 : total >= 300000 ? 30000 : 10000;
+    const files = run.mode === 'files';
+    const dirs = (d.stats.directions || []).map(function (x) { return x.direction; });
+    const writes = dirs.some(function (x) { return x === 'upload' || x === 'write'; }) && !dirs.some(function (x) { return x === 'download' || x === 'read'; });
+    const key = files ? (writes ? 'up' : 'down') : 'ops';
+    const at = function (t) {
+      let lo = 0, hi = sm.length - 1;
+      if (t <= sm[0].t) return sm[0][key] || 0;
+      if (t >= sm[hi].t) return sm[hi][key] || 0;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (sm[mid].t <= t) lo = mid; else hi = mid; }
+      const a = sm[lo], b = sm[hi], f = (t - a.t) / ((b.t - a.t) || 1);
+      return (a[key] || 0) + f * ((b[key] || 0) - (a[key] || 0));
+    };
+    const slices = [];
+    (d.windows || []).forEach(function (w) {
+      for (let a = w.t0; a + slice <= w.t1 + 1; a += slice) {
+        const v = (at(a + slice) - at(a)) / (slice / 1000);
+        slices.push({ t: a, iter: w.iter, v: files ? v / PL.MiB : v });
+      }
+    });
+    if (slices.length < 6) return null;
+    const vals = slices.map(function (s) { return s.v; }), dd = PL.dist(vals);
+    const third = Math.max(1, Math.floor(vals.length / 3));
+    const avg = function (list) { return PL.sum(list, function (x) { return x; }) / list.length; };
+    const tg = (run.plan && run.plan.targets) || {};
+    const target = files ? (writes ? tg.uploadMiBps : tg.downloadMiBps) : run.mode === 'iops' ? tg.iopsMin : NaN;
+    const S = {
+      slice: slice, sliceText: PL.num(slice / 1000, 0) + ' s', key: key, n: vals.length, slices: slices, mean: dd.mean, cv: dd.mean > 0 ? 100 * dd.stdev / dd.mean : NaN,
+      worst: slices.reduce(function (m, s) { return s.v < m.v ? s : m; }), best: slices.reduce(function (m, s) { return s.v > m.v ? s : m; }),
+      firstAvg: avg(vals.slice(0, third)), lastAvg: avg(vals.slice(vals.length - third)), target: target > 0 ? target : NaN,
+      what: files ? 'throughput' : 'operations per second',
+      fmt: files ? PL.mibps : function (v) { return PL.num(v, v >= 100 ? 0 : 1) + ' ops/s'; }
+    };
+    S.drift = S.firstAvg > 0 ? 100 * (S.lastAvg - S.firstAvg) / S.firstAvg : NaN;
+    S.share = function (thr) { return thr > 0 ? 100 * vals.filter(function (v) { return v >= thr; }).length / vals.length : NaN; };
+    S.meeting = S.share(S.target);
+    S.rating = rateBelow(S.cv, [10, 20, 35]);
+    return S;
+  };
+
+  function stabilityCard(S, d) {
+    const t0 = d.windows[0].t0;
+    const rel = function (ms) { const s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); };
+    const when = function (s) { return rel(s.t - t0) + ' into the test'; };
+    const tiles = h('div', { class: 'rpt-kpis' },
+      kpi('Variation (CV)', PL.pct(S.cv, 0), RATING[S.rating].label + ' \u00b7 over ' + PL.int(S.n) + ' slices of ' + S.sliceText, S.rating === 'poor' ? 'bad' : S.rating === 'fair' ? 'warn' : 'ok'),
+      kpi('Slowest slice', S.fmt(S.worst.v), when(S.worst) + (d.windows.length > 1 ? ' (iteration ' + S.worst.iter + ')' : '')),
+      kpi('Fastest slice', S.fmt(S.best.v), when(S.best) + (d.windows.length > 1 ? ' (iteration ' + S.best.iter + ')' : '')),
+      kpi('Last third vs first', (S.drift >= 0 ? '+' : '') + PL.pct(S.drift, 0), S.fmt(S.lastAvg) + ' against ' + S.fmt(S.firstAvg), S.drift <= -15 ? 'warn' : ''),
+      S.target > 0 ? kpi('Slices at or above the target', PL.pct(S.meeting, 0), 'target ' + S.fmt(S.target), S.meeting >= 90 ? 'ok' : S.meeting >= 50 ? 'warn' : 'bad') : null);
+    const bars = chart(PLC.bars, { categories: S.slices.map(function (s) { return rel(s.t - t0); }), series: [{ name: S.key === 'ops' ? 'ops/s' : 'MiB/s', values: S.slices.map(function (s) { return s.v; }), color: '#0f6cbd' }], height: 180, y: { format: function (v) { return PL.num(v, v >= 100 ? 0 : 1); } } });
+    const text = 'The ' + S.what + ' in each ' + S.sliceText + ' slice of the measurement' + (d.windows.length > 1 ? ' windows' : ' window') + ' (minutes:seconds since the start of the first). A coefficient of variation (CV) up to 10% is Excellent, 20% Good, 35% Fair: a steady path. ' +
+      (S.drift <= -15 ? 'It fell over the test: compare with the Azure-side evidence for throttling or a busier link.' : S.drift >= 15 ? 'It rose over the test, as connections warmed up or caches filled: a longer test shows the settled rate.' : 'It held level from the first third to the last.');
+    return card('Stability over time', [balance(tiles, 5), bars, h('p', { class: 'rpt-small' }, text)]);
+  }
+
   function integritySummary(files) {
     const g = PL.groupBy(files, function (f) { return (f.integrity || 'not-checked').split(' (')[0]; });
     return Object.keys(g).map(function (k) { return g[k].length + ' ' + k; }).join(', ');
@@ -1018,6 +1103,7 @@
     const p = run.probe || {};
     if (run.status !== 'completed') list.push(['bad', 'Run ' + run.status + (run.error ? ': ' + run.error : '') + '. Results cover the part that completed.']);
     if (st.filesFailed) list.push(['bad', st.filesFailed + ' transfer(s) failed after retries.']);
+    if (d.opsFailed) list.push(['bad', PL.int(d.opsFailed) + ' request(s) failed and were not retried: the blob or file was missing, access was denied, or the service refused it.']);
     if (st.throttled) list.push(['warn', st.throttled + ' request(s) were throttled or timed out by the service (HTTP 503/500). See section ' + (d.secErrors || '') + '.']);
     if (st.retries && !st.throttled) list.push(['warn', st.retries + ' request(s) were retried after transient network errors.']);
     if (!st.filesFailed && !st.requestErrors && run.status === 'completed') list.push(['ok', 'All ' + PL.int(st.requests) + ' measured requests succeeded' + (st.retries ? ' (with retries)' : ' with no retries') + '.']);
@@ -1163,6 +1249,13 @@
     return m;
   }
 
+  // Account readiness and scalability headroom (readiness.js), with the Azure-side evidence.
+  function readiness(sec, bundle, ctx) {
+    if (!R.readinessCard) return;
+    const c = R.readinessCard(bundle, ctx);
+    if (c) sec.appendChild(c);
+  }
+
   function azureSection(num, bundle, d, ctx) {
     const run = bundle.run;
     const sec = section(num, 'Azure Storage evidence (Azure Monitor)', 'What Azure Monitor recorded for the storage account in the same minutes (1-minute grain): an independent, Azure-side confirmation of the numbers measured on this computer.', 'monitor');
@@ -1173,6 +1266,7 @@
       sec.appendChild(note(doc ? 'The Azure Monitor data attached to this run contains no time series yet (metrics can take a few minutes to appear). Fetch again.' : 'Azure-side metrics have not been attached to this run yet.', 'warn'));
       if (ctx.azureActions) sec.appendChild(ctx.azureActions('metrics'));
       sec.appendChild(collectCommands(run, ctx, 'metrics', bundle));
+      readiness(sec, bundle, ctx);
       return sec;
     }
     const ing = minuteSeries(series, 'Ingress', 'total'), egr = minuteSeries(series, 'Egress', 'total'), trx = minuteSeries(series, 'Transactions', 'total');
@@ -1232,6 +1326,7 @@
     g3.appendChild(card('Per-minute values', azureMinuteTable(series, minutes, d, lagMs)));
     sec.appendChild(g3);
     sec.appendChild(reconcile(run, d, minutes, ing, egr, trx, byApi, reqs, lag, netFailed));
+    readiness(sec, bundle, ctx);
     sec.appendChild(note('Interpretation: Success Server Latency is the time Azure Storage spent processing; Success E2E Latency adds the time to read the request from and send the response to the client, so a gap between them points to the network or client. Per-minute MiB/s is total bytes in the minute / 60 s, so tests shorter than a minute appear lower here than the client-side aggregate.'));
     if (ctx.azureActions) sec.appendChild(ctx.azureActions('metrics'));
     return sec;
@@ -1726,8 +1821,9 @@
       { label: 'Level', render: function (l) { return badge(l.level, l.level === 'error' ? 'bad' : l.level === 'warn' ? 'warn' : 'info'); }, value: function (l) { return l.level; } },
       { label: 'Event', value: function (l) { return l.msg; }, cls: 'wrap' }
     ], log, { limit: 40, compact: true, sortable: false })));
-    if (bundle.notes && (bundle.notes.text || bundle.notes.verdict)) {
+    if (bundle.notes && (bundle.notes.text || bundle.notes.verdict || (bundle.notes.tags || []).length)) {
       sec.appendChild(card('Analyst notes', h('div', null, bundle.notes.verdict ? h('p', null, badge(bundle.notes.verdict, /pass|meets/i.test(bundle.notes.verdict) ? 'ok' : /fail|not/i.test(bundle.notes.verdict) ? 'bad' : 'info')) : null,
+        (bundle.notes.tags || []).length ? h('p', null, bundle.notes.tags.map(function (t) { return badge(t, 'info'); })) : null,
         h('p', { class: 'rpt-pre' }, bundle.notes.text || ''), h('p', { class: 'rpt-small' }, (bundle.notes.author ? bundle.notes.author + ' \u00b7 ' : '') + PL.utc(bundle.notes.updatedUtc)))));
     }
     if (ctx.downloads) sec.appendChild(ctx.downloads);
@@ -2069,13 +2165,18 @@
     });
     Promise.all(tasks).then(function () {
       const ctx = { generatedUtc: data.generatedUtc, data: data, downloads: null };
-      if (data.kind === 'compare') R.renderCompare(root, bundles, ctx);
+      if (data.kind === 'scorecard') {
+        const byId = {};
+        bundles.forEach(function (b) { byId[b.runId] = b; });
+        R.renderScorecard(root, data.poc, byId, ctx);
+        document.title = 'PoC scorecard' + (data.poc && data.poc.name ? ' - ' + data.poc.name : '') + ' - Azure Storage Performance Analyzer';
+      } else if (data.kind === 'compare') R.renderCompare(root, bundles, ctx);
       else {
         const b = bundles[0];
         ctx.downloads = R.downloadBar(b);
         R.renderRun(root, b, ctx);
       }
-      document.title = (data.kind === 'compare' ? 'Comparison' : bundles[0].run.name) + ' - Azure Storage Performance Analyzer';
+      if (data.kind !== 'scorecard') document.title = (data.kind === 'compare' ? 'Comparison' : bundles[0].run.name) + ' - Azure Storage Performance Analyzer';
       let tmr = null;
       global.addEventListener('resize', function () { clearTimeout(tmr); tmr = setTimeout(R.redraw, 200); });
       global.addEventListener('beforeprint', R.redraw);
@@ -2143,6 +2244,7 @@
   // Building blocks for capture.js (application activity captures), which renders with the same look.
   R._ = {
     section: section, card: card, chart: chart, badge: badge, cover: cover, footer: footer, code: code, toneCls: toneCls,
+    kv: kv, kpi: kpi, table: table, balance: balance,
     rateRatio: rateRatio, rateBelow: rateBelow, msAxis: msAxis, azureSection: azureSection, logsSection: logsSection,
     conclusionSection: conclusionSection, evidenceSection: evidenceSection, environmentSection: environmentSection,
     compareSummary: compareSummary, OPCOLOR: OPCOLOR, DIRCOLOR: DIRCOLOR

@@ -55,7 +55,7 @@
     type: 'BULK', target: 'azure', concurrency: 4, iterations: 1, pauseSec: 0, align: true, warmup: true, verify: true,
     retries: 3, timeoutSec: 300, rangeThresholdMiB: 0, rangeMiB: 8, rangeParallel: 4, singleFile: '',
     objectKiB: 4, opsCount: 200, durationSec: 30, iopsConcurrency: 16, name: '', notes: '',
-    scaleLevels: '1, 2, 4, 8, 16, 32', iopsLevels: '1, 4, 16, 32, 64',
+    scaleLevels: '1, 2, 4, 8, 16, 32', iopsLevels: '1, 4, 16, 32, 64', repeat: 1, repeatEvery: 15,
     vus: [{ role: 'download', concurrency: 1 }, { role: 'download', concurrency: 1 }, { role: 'large', concurrency: 1 }]
   };
   // Read-only edition: every test reads blobs (or on-premises files) that already exist; nothing is written.
@@ -87,10 +87,10 @@
   // Link speed, data volume and acceptance targets from Settings travel with every plan, so each report can rate and estimate.
   function planExtras() {
     const s = S.settings, n = function (v) { const x = Number(v); return x > 0 && isFinite(x) ? x : 0; };
-    const planning = { linkMbps: n(s.linkMbps), migrateTB: n(s.migrateTB) };
+    const planning = { linkMbps: n(s.linkMbps), migrateTB: n(s.migrateTB), loadMultiplier: n(s.loadMultiplier) };
     const targets = { uploadMiBps: n(s.targetUploadMiBps), downloadMiBps: n(s.targetDownloadMiBps), latencyP95Ms: n(s.targetLatencyP95Ms), iopsMin: n(s.targetIops) };
     const o = {};
-    if (planning.linkMbps || planning.migrateTB) o.planning = planning;
+    if (planning.linkMbps || planning.migrateTB || planning.loadMultiplier) o.planning = planning;
     if (targets.uploadMiBps || targets.downloadMiBps || targets.latencyP95Ms || targets.iopsMin) o.targets = targets;
     return o;
   }
@@ -105,12 +105,14 @@
   const ICONS = {
     folder: '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l1.8 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 18.5 19h-14A1.5 1.5 0 0 1 3 17.5z" fill="currentColor" opacity=".9"/>',
     up: '<path d="M12 19V6m0 0-5 5m5-5 5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    down: '<path d="M12 5v13m0 0-5-5m5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     play: '<path d="M8 5.5v13l10-6.5z" fill="currentColor"/>',
     stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/>',
     refresh: '<path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     download: '<path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     upload: '<path d="M12 16V5m0 0L7.5 9.5M12 5l4.5 4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     trash: '<path d="M5 7h14M10 11v6m4-6v6M7 7l1 12h8l1-12M9.5 7V5h5v2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+    tag: '<path d="M4 12.6V5.5A1.5 1.5 0 0 1 5.5 4h7.1L20 11.4a1.5 1.5 0 0 1 0 2.1L13.5 20a1.5 1.5 0 0 1-2.1 0z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="8.5" cy="8.5" r="1.6" fill="currentColor"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
     ext: '<path d="M14 5h5v5m0-5-8 8M10 5H6.5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19h11a1.5 1.5 0 0 0 1.5-1.5V14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
     print: '<path d="M7 9V4h10v5M7 17H5.5A1.5 1.5 0 0 1 4 15.5v-5A1.5 1.5 0 0 1 5.5 9h13a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H17M7 14h10v6H7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
@@ -199,6 +201,7 @@
     const back = document.getElementById('modal');
     const box = back.querySelector('.modal');
     PL.clear(box);
+    box.classList.remove('modal-wide');
     const close = function () {
       back.hidden = true; PL.clear(box); document.removeEventListener('keydown', esc);
       if (onClose) { const f = onClose; onClose = null; f(); }
@@ -289,7 +292,8 @@
       data: picked ? picked + ' test file(s) selected' : '',
       run: tool.length ? tool.length + ' tool-driven test run(s)' : '',
       capture: apps.length ? apps.length + ' app-driven test(s) analysed or recorded' : '',
-      results: reports.length ? reports.length + ' run(s) with an exported report or AI pack' : ''
+      results: reports.length ? reports.length + ' run(s) with an exported report or AI pack' : '',
+      poc: pocSignedText(S.poc)
     };
   }
   function renderNavDone() {
@@ -339,7 +343,40 @@
     return zones;
   }
 
-  const SETTINGS_TABS = [['engagement', 'Engagement'], ['planning', 'Planning & targets'], ['general', 'Display & sign-in']];
+  const SETTINGS_TABS = [['engagement', 'Engagement'], ['planning', 'Planning & targets'], ['general', 'Display & sign-in'], ['activity', 'Activity log']];
+  const AUDIT_LABELS = R.AUDIT_LABELS;
+  // The activity log (data/audit.log): what this copy of the tool did, newest first.
+  function auditPane(pane) {
+    const st = { limit: 200 };
+    const body = h('div');
+    pane.appendChild(h('p', { class: 'muted small' }, 'Every action of this tool on this computer: tests started and finished, captures, Azure evidence read, reports and AI packs built, plans, notes, tags, deletions and settings changed (setting names only), with the Windows user. Kept in audit.log in the data folder (the older half in audit.1.log after 5 MB); it never holds tokens, keys or SAS tokens.'));
+    pane.appendChild(body);
+    const load = async function () {
+      PL.clear(body);
+      body.appendChild(h('p', { class: 'small muted' }, 'Reading the activity log\u2026'));
+      const a = await api('GET', '/api/audit?limit=' + st.limit);
+      PL.clear(body);
+      const list = a.entries || [];
+      const actions = h('div', { class: 'plans-row' },
+        btn('Refresh', { cls: 'sm', icon: 'refresh', onclick: load }),
+        list.length < a.total ? btn('Show ' + PL.int(Math.min(a.total, 5000)) + ' entries', { cls: 'sm', onclick: function () { st.limit = 5000; return load(); } }) : null,
+        list.length ? btn('Export CSV', { cls: 'sm', icon: 'download', onclick: function () {
+          const rows = [['utc', 'action', 'runId', 'detail', 'user', 'machine', 'version']].concat(list.map(function (e) { return [e.utc, e.action, e.runId, e.detail, e.user, e.machine, e.version]; }));
+          PL.download('Azure-Storage-Performance-Activity-' + new Date().toISOString().substring(0, 10) + '.csv', '\ufeff' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n') + '\r\n', 'text/csv');
+          toast(PL.int(list.length) + ' entries exported to Downloads', 'ok');
+        } }) : null,
+        h('span', { class: 'small muted' }, PL.int(list.length) + ' of ' + PL.int(a.total) + ' entries' + (a.sizeBytes ? ' \u00b7 ' + PL.bytes(a.sizeBytes) : '') + (a.rotated ? ' \u00b7 older entries in audit.1.log' : '') + ' \u00b7 times in ' + PL.tzShort()));
+      body.appendChild(actions);
+      if (!list.length) { body.appendChild(R.note('Nothing recorded yet: entries appear as soon as the tool does something.', 'info')); return; }
+      const tb = h('tbody', null, list.map(function (e) {
+        return h('tr', null, h('td', { class: 'nowrap' }, PL.local(e.utc).replace(/ \([^)]*\)$/, '')), h('td', null, AUDIT_LABELS[e.action] || e.action), h('td', { class: 'mono small' }, e.runId || ''),
+          h('td', { class: 'small' }, e.detail || ''), h('td', { class: 'small muted' }, e.user || ''));
+      }));
+      body.appendChild(h('div', { class: 'tbl-wrap mt audit-tbl', style: { maxHeight: '380px' } }, h('table', { class: 'tbl' },
+        h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Action'), h('th', null, 'Run'), h('th', null, 'Detail'), h('th', null, 'User'))), tb)));
+    };
+    load().catch(function (e) { PL.clear(body); body.appendChild(R.note('The activity log could not be read: ' + e.message, 'warn')); });
+  }
   function openSettings(tab) {
     modal(function (box, close) {
       const s = Object.assign({}, S.settings);
@@ -365,6 +402,7 @@
       };
       const draw = function () {
         PL.clear(tabsEl); PL.clear(pane);
+        box.classList.toggle('modal-wide', cur === 'activity');
         SETTINGS_TABS.forEach(function (t) { tabsEl.appendChild(h('button', { type: 'button', role: 'tab', 'aria-selected': cur === t[0] ? 'true' : 'false', class: 'tab' + (cur === t[0] ? ' active' : ''), onclick: function () { cur = t[0]; draw(); } }, t[1])); });
         if (cur === 'engagement') {
           pane.appendChild(h('p', { class: 'muted small' }, 'Who the assessment is for. The names appear in the header, on the Overview and recorder pages, and on the cover of every report.'));
@@ -379,7 +417,8 @@
           pane.appendChild(h('h3', { class: 'settings-h' }, 'Network and data volume'));
           pane.appendChild(h('div', { class: 'form cols2' },
             field('Network link to Azure (Mbit/s)', numIn('linkMbps', 1, 1000000, 1, 'e.g. 1000', preview), 'Bandwidth between this site and Azure, e.g. 1000 for a 1 Gbit/s ExpressRoute circuit'),
-            field('Data to move (TB)', numIn('migrateTB', 0.001, 1000000, 0.1, 'e.g. 25', preview), 'Total volume the migration has to copy')));
+            field('Data to move (TB)', numIn('migrateTB', 0.001, 1000000, 0.1, 'e.g. 25', preview), 'Total volume the migration has to copy'),
+            field('Expected production load (\u00d7 the test)', numIn('loadMultiplier', 0.1, 10000, 0.5, 'e.g. 5'), 'How much busier production will be than the tests: the readiness check projects their peak load by this factor against the account\'s scalability targets')));
           preview();
           pane.appendChild(pv);
           pane.appendChild(h('h3', { class: 'settings-h' }, 'Acceptance targets'));
@@ -388,6 +427,8 @@
             field('Upload throughput, at least (MiB/s)', numIn('targetUploadMiBps', 0.01, 1000000, 0.1, 'e.g. 20'), 'Uploads of the application, measured from the Azure logs (step 5, activity capture)'),
             field('Request latency p95, at most (ms)', numIn('targetLatencyP95Ms', 0.1, 600000, 1, 'e.g. 50'), 'Latency and IOPS tests: 19 of 20 small requests faster than this'),
             field('Operations per second, at least', numIn('targetIops', 1, 10000000, 1, 'e.g. 500'), 'IOPS tests')));
+        } else if (cur === 'activity') {
+          auditPane(pane);
         } else {
           pane.appendChild(h('div', { class: 'form cols2' },
             field('Display time zone', sel(tzOptions(s.timeZone), s.timeZone || '', function (v) { s.timeZone = v; }), 'Times on screen and in reports; Azure always works in UTC'),
@@ -1415,13 +1456,15 @@
       [premium ? 'ok' : 'warn', 'Account type', acct.kind + ' / ' + ((acct.sku || {}).name || '?') + (premium ? ' (Premium block blob)' : ' - not a Premium block blob account'), 'storage-account'],
       ['info', 'Region', acct.location, 'azure'],
       [goodDiag ? 'ok' : 'bad', 'Resource logs', goodDiag ? goodDiag.name + ' \u2192 ' + short(goodDiag.properties.workspaceId) : 'No diagnostic setting sends StorageRead/StorageWrite to Log Analytics (ask your Azure team to run step 4 below)', 'diagnostic-settings'],
-      ['info', 'Network', 'public network ' + (p.publicNetworkAccess || 'Enabled (default)') + ', default action ' + ((p.networkAcls || {}).defaultAction || '-') + ', ' + (p.privateEndpointConnections || []).length + ' private endpoint(s)', 'private-endpoint'],
-      ['info', 'TLS / keys', 'minimum ' + (p.minimumTlsVersion || '-') + ', shared key ' + (p.allowSharedKeyAccess === false ? 'disabled' : 'allowed'), 'lock'],
       ['info', 'Blob endpoint', (p.primaryEndpoints || {}).blob || '-', 'blob']
     ];
     card.appendChild(h('div', { class: 'stack' }, checks.map(function (c) {
       return h('div', { class: 'check-row' }, h('i', { class: 'dot ' + c[0] }), ico(c[3], 20), h('div', null, h('b', null, c[1]), h('div', { class: 'small muted' }, c[2])));
     })));
+    const lim = R.accountLimits(acct), list = R.accountChecks(acct, res.blobService, null);
+    card.appendChild(h('h3', { class: 'settings-h' }, 'Readiness: security, resilience and data protection'));
+    if (lim) card.appendChild(h('p', { class: 'small muted' }, h('b', null, 'Scalability targets: '), lim.premium ? lim.basis : PL.int(lim.rps) + ' requests per second, ' + lim.ingressGbps + ' Gbps ingress and ' + lim.egressGbps + ' Gbps egress (' + lim.basis.replace(/\.$/, '') + '). Each report compares its test\'s peak load with them.'));
+    card.appendChild(h('ul', { class: 'rpt-checks' }, list.map(function (c) { return h('li', { class: c.tone }, h('b', null, c.label), h('span', null, c.text)); })));
     card.appendChild(h('p', { class: 'small muted mt' }, 'Read ' + PL.local(res.fetchedUtc)));
     return card;
   }
@@ -2149,6 +2192,7 @@
     const rf = S.rf;
     PL.clear(view);
     view.appendChild(pageHead('Step 4', 'Run a test', 'Pick a test, a target and the parameters. Every test only reads: blobs already in the container, or files on the on-premises share, into memory. Every request is timed and logged with its own client request ID; each iteration starts on a UTC minute boundary so it is easy to find in Azure Monitor\'s 1-minute data, and the report reconciles every request with Azure Monitor and the storage logs.', null, 'run'));
+    if (S.series) view.appendChild(seriesBar());
     const grid = h('div', { class: 'grid g-side' });
     view.appendChild(grid);
     const left = h('div', { class: 'stack' }), right = h('div', { class: 'stack' });
@@ -2245,6 +2289,7 @@
         field('Ranges in parallel per file', num(rf.rangeParallel, function (v) { rf.rangeParallel = v; }, 1, 64)))));
     left.appendChild(params);
 
+    right.appendChild(savedPlansCard(rerender));
     right.appendChild(h('div', { class: 'card' }, h('h2', null, 'Run details'),
       h('div', { class: 'form' },
         field('Run name', inp(rf.name, function (v) { rf.name = v; }, { placeholder: buildPlan().plan.name })),
@@ -2270,7 +2315,15 @@
       startCard.appendChild(h('div', { class: 'target-box' + (tt ? '' : ' empty') },
         h('div', { class: 'target-box-h' }, h('b', null, 'Acceptance targets'), h('button', { type: 'button', class: 'btn ghost sm', onclick: function () { openSettings('planning'); } }, tt ? 'Edit' : 'Add')),
         h('div', { class: 'small' + (tt ? '' : ' muted') }, tt || 'None set. Add them to get Pass / Fail in the report.')));
-      startCard.appendChild(btn('Start test', { cls: 'primary lg mt', icon: 'play', disabled: !!res.err || !tgt, onclick: startRun }));
+      const runs = function () { return Math.max(1, Math.min(96, Math.round(Number(rf.repeat) || 1))); };
+      const startLabel = function () { return runs() > 1 ? 'Start ' + runs() + ' runs' : 'Start test'; };
+      const every = field('Every (minutes)', inp(rf.repeatEvery || 15, function (v) { rf.repeatEvery = v; }, { type: 'number', min: 1, max: 1440 }), 'From the start of one run to the start of the next');
+      const go = btn(startLabel(), { cls: 'primary lg mt', icon: 'play', disabled: !!res.err || !tgt, onclick: startRun });
+      const sync = function () { every.hidden = runs() < 2; go.lastChild.textContent = startLabel(); };
+      startCard.appendChild(h('div', { class: 'form cols2 repeat-row' },
+        field('Repeat (runs)', inp(rf.repeat || 1, function (v) { rf.repeat = v; sync(); }, { type: 'number', min: 1, max: 96 }), 'The same test up to 96 times, tagged together; keep this page open'), every));
+      startCard.appendChild(go);
+      sync();
     };
     drawStart();
     left.addEventListener('input', function () { clearTimeout(S._rfT); S._rfT = setTimeout(function () { if (startCard.isConnected) drawStart(); }, 150); });
@@ -2287,6 +2340,12 @@
     // Built again: the check may have corrected the resource IDs the run records.
     const res = buildPlan();
     settingsSave({ operator: S.rf.operator, clientLocation: S.rf.clientLocation });
+    const n = Math.max(1, Math.min(96, Math.round(Number(S.rf.repeat) || 1)));
+    if (n > 1) {
+      if (S.series && !S.series.over) throw new Error('A series of tests is already running: stop it first.');
+      seriesStart(res.plan, n, Math.max(1, Math.min(1440, Math.round(Number(S.rf.repeatEvery) || 15))), az ? az.accountName : '');
+      return;
+    }
     const r = await api('POST', '/api/run/start', res.plan);
     if (az) collectQueue(r.runId, az.accountName);
     S.live = { runId: r.runId, nextFiles: 0, nextSamples: 0, nextLog: 0, files: [], samples: [], log: [], dismissed: false };
@@ -2294,8 +2353,214 @@
     route();
   }
 
+  // =================================================================== Saved plans, presets, series and unattended runs
+  // A saved plan is the exact plan the page would start (test, parameters and the blobs or files to read), kept in
+  // data/plans so the same test can be repeated, here or unattended (Start-StoragePerformanceAnalyzer.ps1 -RunPlan).
+  const PRESETS = [
+    { id: 'health', title: 'Quick health check', text: 'Latency: 100 property reads and 100 small reads of 4 KiB, one at a time', apply: { type: 'LAT', opsCount: 100, objectKiB: 4, iterations: 1 } },
+    { id: 'migration', title: 'Migration throughput', text: 'Throughput: 8 parallel transfers, ranged reads of large files, 3 iterations', apply: { type: 'THR', concurrency: 8, iterations: 3, rangeThresholdMiB: 64, rangeParallel: 8 } },
+    { id: 'iops', title: 'Small files and IOPS', text: 'IOPS: 4 KiB reads by 32 parallel workers for 60 seconds', apply: { type: 'IOPS', objectKiB: 4, iopsConcurrency: 32, durationSec: 60, iterations: 1 } },
+    { id: 'sla', title: 'Latency SLA', text: 'Latency: 500 property reads and 500 reads of 64 KiB, one at a time', apply: { type: 'LAT', opsCount: 500, objectKiB: 64, iterations: 1 } }
+  ];
+  function planSlug(name) { const s = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').substring(0, 48).replace(/-+$/, ''); return s || 'plan'; }
+  function applyPreset(p) {
+    applyTypeDefaults(p.apply.type);
+    Object.keys(p.apply).forEach(function (k) { if (k !== 'type') S.rf[k] = p.apply[k]; });
+    S.rf.name = '';
+  }
+  // The form and the selection of a saved plan, so the page shows exactly what it will run.
+  function planToForm(p) {
+    const t = TYPES.find(function (x) { return x.tc === p.testCase; }) || TYPES[0];
+    applyTypeDefaults(t.id);
+    const rf = S.rf;
+    rf.target = p.target === 'fs' ? 'fs' : 'azure';
+    ['iterations', 'pauseSec', 'align', 'warmup', 'rangeThresholdMiB', 'rangeMiB', 'rangeParallel', 'retries', 'timeoutSec', 'verify', 'durationSec', 'objectKiB', 'opsCount', 'notes'].forEach(function (k) { if (p[k] !== undefined && p[k] !== null) rf[k] = p[k]; });
+    if (p.concurrency !== undefined) rf.iopsConcurrency = p.concurrency;
+    rf.name = p.name || '';
+    const vus = p.vus || [];
+    if (['BULK', 'THR', 'SCALE'].indexOf(t.id) >= 0 && vus[0]) rf.concurrency = vus[0].concurrency || 1;
+    if (t.id === 'MULTI') rf.vus = vus.map(function (v) { return { role: /large document/i.test(v.name || '') ? 'large' : 'download', concurrency: v.concurrency || 1 }; });
+    if (t.id === 'SINGLE') { const it = ((vus[0] || {}).items || [])[0]; rf.singleFile = it ? (it.path || it.blob || '') : ''; }
+    const sw = SWEEPS[t.id];
+    if (sw && (p.sweepValues || []).length) rf[sw.key] = p.sweepValues.join(', ');
+    const map = rf.target === 'fs' ? S.sel.files : S.sel.blobs;
+    map.clear();
+    vus.forEach(function (v) {
+      (v.items || []).forEach(function (it) {
+        if (rf.target === 'fs') { if (it.path && !map.has(it.path)) map.set(it.path, { path: it.path, name: it.name || short(it.path), size: it.size }); }
+        else if (it.blob && !map.has(it.blob)) map.set(it.blob, { name: it.blob, size: it.size });
+      });
+    });
+    persistSel();
+  }
+  function savedPlansCard(rerender) {
+    const card = h('div', { class: 'card plans-card' }, h('h2', null, 'Saved plans and presets'),
+      h('p', { class: 'small muted' }, 'Start from a preset, or save this test as a plan (with its selected files) to repeat it exactly: here, as a series, or unattended on a schedule.'));
+    const body = h('div');
+    card.appendChild(body);
+    const state = { pick: '' };
+    api('GET', '/api/plans').then(function (plans) {
+      S.plans = plans;
+      PL.clear(body);
+      const opts = [['', 'Choose a plan or a preset\u2026']].concat(plans.map(function (p) { return ['plan:' + p.slug, p.name + ' (' + R.tcInfo({ testCase: p.testCase, plan: { readOnly: true } }).title + ', ' + PL.int(p.items) + ' ' + (p.target === 'fs' ? 'file' : 'blob') + (p.items === 1 ? '' : 's') + ')']; }),
+        PRESETS.map(function (p) { return ['preset:' + p.id, 'Preset: ' + p.title]; }));
+      const info = h('div', { class: 'small muted plans-info' });
+      const showInfo = function () {
+        PL.clear(info);
+        const k = state.pick;
+        if (k.indexOf('preset:') === 0) { const p = PRESETS.find(function (x) { return 'preset:' + x.id === k; }); info.textContent = p.text + '. Uses the files selected now.'; }
+        else if (k.indexOf('plan:') === 0) {
+          const p = plans.find(function (x) { return 'plan:' + x.slug === k; }), src = p.source || {};
+          info.textContent = 'Saved ' + PL.local(p.savedUtc) + ' \u00b7 ' + PL.int(p.items) + ' item(s), ' + PL.bytes(p.bytes) + (src.accountName ? ' \u00b7 from ' + src.accountName + '/' + src.container : src.fsPath ? ' \u00b7 from ' + src.fsPath : '');
+        }
+        loadBtn.disabled = !k; delBtn.disabled = k.indexOf('plan:') !== 0; unBtn.disabled = k.indexOf('plan:') !== 0;
+      };
+      const picker = sel(opts, state.pick, function (v) { state.pick = v; showInfo(); });
+      const loadBtn = btn('Load', { cls: 'sm primary', onclick: async function () {
+        const k = state.pick;
+        if (k.indexOf('preset:') === 0) { applyPreset(PRESETS.find(function (x) { return 'preset:' + x.id === k; })); toast('Preset loaded: check the selection and start', 'ok'); rerender(); return; }
+        const slug = k.substring(5), doc = await api('GET', '/api/plans/' + encodeURIComponent(slug));
+        planToForm(doc.plan);
+        const src = doc.source || {}, az = S.targets.azure, fsT = S.targets.fs;
+        const other = src.kind === 'azure' ? !az || az.accountName !== src.accountName || az.container !== src.container : src.kind === 'fs' ? !fsT || fsT.fsPath !== src.fsPath : false;
+        toast(other ? 'Plan loaded. It was saved for ' + (src.accountName ? src.accountName + '/' + src.container : src.fsPath) + ': connect that target before starting.' : 'Plan "' + doc.name + '" loaded', other ? 'warn' : 'ok', other ? 9000 : 4500);
+        rerender();
+      } });
+      const delBtn = btn('Delete', { cls: 'sm ghost', icon: 'trash', onclick: async function () {
+        const p = plans.find(function (x) { return 'plan:' + x.slug === state.pick; });
+        if (!p || !(await confirmBox('Delete the plan "' + p.name + '"?', 'Removes data/plans/' + p.slug + '.json. Runs made with it stay. Scheduled tasks that use it will fail (exit code 2).', 'Delete', 'danger'))) return;
+        await api('POST', '/api/plans/delete', { slug: p.slug });
+        toast('Plan deleted', 'ok');
+        rerender();
+      } });
+      const unBtn = btn('Run unattended\u2026', { cls: 'sm', title: 'The command that runs this plan without the browser, for Task Scheduler or a pipeline', onclick: function () { const p = plans.find(function (x) { return 'plan:' + x.slug === state.pick; }); if (p) unattendedDialog(p); } });
+      body.appendChild(h('div', { class: 'plans-row' }, picker));
+      body.appendChild(h('div', { class: 'plans-row mt' }, loadBtn, unBtn, delBtn));
+      body.appendChild(info);
+      body.appendChild(h('hr', { class: 'sep' }));
+      body.appendChild(btn('Save this test as a plan\u2026', { cls: 'sm', icon: 'download', onclick: function () { savePlanDialog(rerender); } }));
+      showInfo();
+    }).catch(function (e) { body.appendChild(R.note('Saved plans could not be read: ' + e.message, 'warn')); });
+    return card;
+  }
+  function savePlanDialog(done) {
+    const res = buildPlan();
+    if (res.err) throw new Error(res.err);
+    modal(function (box, close) {
+      const v = { name: S.rf.name || res.plan.name };
+      box.appendChild(h('h2', null, 'Save this test as a plan'));
+      box.appendChild(h('p', { class: 'muted small' }, 'Saved in the data folder (plans), with its parameters and the ' + PL.int(PL.sum(res.plan.vus, function (x) { return x.items.length; })) + ' ' + (res.plan.target === 'fs' ? 'file(s)' : 'blob(s)') + ' it reads. No credentials are saved: the target is connected when the plan runs.'));
+      const hint = h('div', { class: 'small muted' });
+      const check = function () { const s = planSlug(v.name), dup = (S.plans || []).find(function (p) { return p.slug === s; }); hint.textContent = 'File: plans/' + s + '.json' + (dup ? ' \u2014 replaces the saved plan "' + dup.name + '"' : ''); };
+      box.appendChild(h('div', { class: 'form' }, field('Plan name', inp(v.name, function (x) { v.name = x; check(); }, { maxlength: 80 }), hint)));
+      check();
+      box.appendChild(h('div', { class: 'foot' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'Cancel'),
+        btn('Save plan', { cls: 'primary', onclick: async function () {
+          if (!String(v.name).trim()) throw new Error('Give the plan a name.');
+          const r = await api('POST', '/api/plans/save', { name: String(v.name).trim(), plan: buildPlan().plan });
+          close();
+          toast('Plan "' + r.name + '" saved (' + PL.int(r.items) + ' items)', 'ok');
+          done();
+        } })));
+    });
+  }
+  // The command line, never a scheduled task: the tool shows it and the operator decides where to use it.
+  function unattendedDialog(p) {
+    const o = { repeat: 1, every: 15, wait: 0, folder: S.host.downloadsPath ? S.host.downloadsPath + '\\Storage reports' : '', time: '09:00' };
+    modal(function (box, close) {
+      box.appendChild(h('h2', null, 'Run "' + p.name + '" unattended'));
+      box.appendChild(h('p', { class: 'muted small' }, 'Start-StoragePerformanceAnalyzer.ps1 runs a saved plan without the browser: it connects the target with this computer\'s Azure sign-in (az login or Connect-AzAccount), runs the plan, saves the report and exits with a code a scheduler or a pipeline can check. The tool never creates scheduled tasks itself: copy the command into Task Scheduler, a pipeline or a script.'));
+      const out = h('div');
+      const q = function (s) { return '"' + String(s).replace(/"/g, '') + '"'; };
+      const draw = function () {
+        PL.clear(out);
+        const n = Math.max(1, Math.min(96, Math.round(Number(o.repeat) || 1))), m = Math.max(1, Math.min(1440, Math.round(Number(o.every) || 15))), w = Math.max(0, Math.min(120, Math.round(Number(o.wait) || 0)));
+        const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', q((S.host.appRoot || '.') + '\\Start-StoragePerformanceAnalyzer.ps1'), '-RunPlan', q(p.slug), '-DataPath', q(S.host.dataPath || 'data'), '-AcceptDisclaimer'];
+        if (n > 1) args.push('-Repeat', String(n), '-IntervalMinutes', String(m));
+        if (w) args.push('-WaitForEvidence', String(w));
+        if (String(o.folder).trim()) args.push('-ReportFolder', q(String(o.folder).trim()));
+        const cmd = 'powershell.exe ' + args.join(' ');
+        out.appendChild(codeBox(cmd, 'PowerShell or Command Prompt'));
+        // Register-ScheduledTask, not schtasks: schtasks /TR refuses commands longer than 261 characters.
+        const at = /^\d{2}:\d{2}$/.test(o.time) ? o.time : '09:00', sq = function (s) { return "'" + String(s).replace(/'/g, "''") + "'"; };
+        out.appendChild(codeBox('Register-ScheduledTask -TaskPath ' + sq('\\Azure Storage tests\\') + ' -TaskName ' + sq(p.name.replace(/[\\/:*?"<>|]/g, '-')) +
+          ' -Action (New-ScheduledTaskAction -Execute ' + sq('powershell.exe') + ' -Argument ' + sq(args.join(' ')) + ') -Trigger (New-ScheduledTaskTrigger -Daily -At ' + at + ')',
+          'Task Scheduler: every day at ' + at + ' (run it once in PowerShell; the task runs as you, while you are signed in)'));
+        out.appendChild(h('ul', { class: 'small aipack-list' },
+          h('li', null, h('b', null, 'Exit code 0'), ' - every run completed and met its acceptance targets (or none are set)'),
+          h('li', null, h('b', null, 'Exit code 1'), ' - a target was missed, a transfer or request failed, or a file failed its integrity check'),
+          h('li', null, h('b', null, 'Exit code 2'), ' - a run could not start or did not complete (sign-in, target, plan or network problem)')));
+        out.appendChild(R.note('With a SAS token instead of the Azure sign-in, set the environment variable PERFLAB_SAS for the task; it is read once and never saved. The reports go to the run folders' + (String(o.folder).trim() ? ' and to the report folder' : '') + '; each run of a series is tagged with the series name, so Results & reports finds them together.', 'info'));
+      };
+      box.appendChild(h('div', { class: 'form cols2' },
+        field('Runs', inp(o.repeat, function (x) { o.repeat = x; draw(); }, { type: 'number', min: 1, max: 96 }), '1 to 96, one after another'),
+        field('Every (minutes)', inp(o.every, function (x) { o.every = x; draw(); }, { type: 'number', min: 1, max: 1440 }), 'From the start of one run to the start of the next'),
+        field('Wait for Azure evidence (minutes)', inp(o.wait, function (x) { o.wait = x; draw(); }, { type: 'number', min: 0, max: 120 }), 'Attach Azure Monitor metrics and request logs before the report: 0 = do not wait'),
+        field('Daily start time (Task Scheduler)', inp(o.time, function (x) { o.time = x; draw(); }, { type: 'time' })),
+        field('Report folder', inp(o.folder, function (x) { o.folder = x; draw(); }), 'A copy of each report; empty = the run folders only', 'full')));
+      box.appendChild(out);
+      draw();
+      box.appendChild(h('div', { class: 'foot' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'Close')));
+    });
+  }
+
+  // A series: the same plan run N times, M minutes apart (start to start), tagged together. It runs in this browser tab;
+  // closing it stops the series (the runs already made stay). Unattended series use the command line instead.
+  function seriesStart(plan, total, everyMin, account) {
+    const d = new Date(), pad = function (x) { return ('0' + x).slice(-2); };
+    S.series = { plan: plan, total: total, everyMin: everyMin, done: 0, runIds: [], tag: 'series-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()), nextAt: Date.now(), account: account, busy: false, over: false, pending: null };
+    if (!S.seriesTimer) S.seriesTimer = setInterval(seriesTick, 2000);
+    toast('Series of ' + total + ' runs started, every ' + everyMin + ' min (tag ' + S.series.tag + ')', 'ok');
+    seriesTick();
+  }
+  async function seriesTick() {
+    const X = S.series;
+    if (!X || X.over || X.busy) return;
+    X.busy = true;
+    try {
+      const st = await api('GET', '/api/run/status?files=0&samples=0&log=0');
+      if (st.active) return;
+      if (X.pending) { try { await api('POST', '/api/tags', { ids: [X.pending], add: X.tag }); } catch (e) { } X.pending = null; }
+      if (X.stopped || X.done >= X.total) {
+        X.over = true;
+        toast('Series ' + (X.stopped ? 'stopped' : 'finished') + ': ' + X.done + ' of ' + X.total + ' runs, tagged ' + X.tag, X.stopped ? 'warn' : 'ok', 9000);
+        loadRuns().catch(function () { });
+        return;
+      }
+      if (Date.now() < X.nextAt) return;
+      const plan = Object.assign({}, X.plan, { name: X.plan.name + ' - run ' + (X.done + 1) + ' of ' + X.total });
+      X.nextAt = Date.now() + X.everyMin * 60000;
+      const r = await api('POST', '/api/run/start', plan);
+      X.done++;
+      X.runIds.push(r.runId);
+      X.pending = r.runId;
+      if (X.account) collectQueue(r.runId, X.account);
+      S.live = { runId: r.runId, nextFiles: 0, nextSamples: 0, nextLog: 0, files: [], samples: [], log: [], dismissed: false };
+      if (S.page === 'run') route();
+    } catch (e) {
+      X.over = true; X.error = e.message;
+      toast('Series stopped: ' + e.message, 'bad', 12000);
+    } finally { X.busy = false; seriesBarUpdate(); }
+  }
+  function seriesBar() {
+    const X = S.series;
+    const bar = h('div', { class: 'series-bar', id: 'series-bar' });
+    if (!X) return bar;
+    const t = function (ms) { return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+    bar.appendChild(h('span', null, ico('hourglass', 16)));
+    const label = X.over ? (X.error || X.stopped ? 'Series stopped' : 'Series finished') : X.stopped ? 'Series stopping (the current run finishes)' : 'Series running';
+    bar.appendChild(h('span', { class: 'grow' }, h('b', null, label), ': ' + X.done + ' of ' + X.total + ' runs' +
+      (!X.over && X.done < X.total && !X.stopped ? ' \u00b7 next ' + (X.nextAt <= Date.now() ? 'when the current run ends' : 'at ' + t(X.nextAt)) : '') + ' \u00b7 tag ' + X.tag + (X.error ? ' \u00b7 ' + X.error : '')));
+    bar.appendChild(btn('Show the runs', { cls: 'sm', onclick: function () { const f = resFilter(); Object.keys(f).forEach(function (k) { f[k] = k === 'sort' ? 'new' : ''; }); f.tag = X.tag; try { sessionStorage.setItem(RES_KEY, JSON.stringify(f)); } catch (e) { } location.hash = '#/results'; } }));
+    if (!X.over && !X.stopped) bar.appendChild(btn('Stop the series', { cls: 'sm ghost', title: 'No further runs start; a run in progress finishes', onclick: function () { X.stopped = true; seriesBarUpdate(); toast('No further runs of the series will start', 'ok'); } }));
+    else if (X.over) bar.appendChild(btn('Dismiss', { cls: 'sm ghost', onclick: function () { S.series = null; seriesBarUpdate(); } }));
+    return bar;
+  }
+  function seriesBarUpdate() { const el = document.getElementById('series-bar'); if (el) el.replaceWith(seriesBar()); }
+
   function renderLive(first) {
     PL.clear(view);
+    if (S.series) view.appendChild(seriesBar());
     if (!S.live || S.live.runId !== first.runId) S.live = { runId: first.runId, nextFiles: 0, nextSamples: 0, nextLog: 0, files: [], samples: [], log: [], dismissed: false };
     const L = S.live;
     const head = h('div', { class: 'page-h' });
@@ -3256,41 +3521,208 @@
   }
 
   // =================================================================== Results
+  const RES_KEY = 'perflab.results';
+  function resFilter() {
+    if (!S.resF) { try { S.resF = JSON.parse(sessionStorage.getItem(RES_KEY) || 'null'); } catch (e) { S.resF = null; } }
+    S.resF = Object.assign({ q: '', kind: '', type: '', target: '', tag: '', verdict: '', ev: '', from: '', to: '', sort: 'new' }, S.resF || {});
+    return S.resF;
+  }
+  function runKindOf(x) { return x.kind === 'capture' ? 'capture' : x.kind === 'recorder' ? 'recorder' : 'tool'; }
+  function runTargetText(x) {
+    if (!x.target) return '-';
+    if (x.target.kind === 'fs') return 'On-prem: ' + (x.target.fsPath || '');
+    return x.kind === 'capture' ? (x.target.accountName || '') + (x.target.container ? '/' + x.target.container : '') + ' (observed)' : (x.target.accountName || '') + '/' + (x.target.container || '');
+  }
+  function runMeasured(x) {
+    const act = x.activity;
+    if (x.kind === 'capture') return act ? (act.tableMissing ? 'no request logs in the workspace' : PL.int(act.requests || 0) + ' requests' + (act.uploadMiBps ? ' \u00b7 up ' + PL.mibps(act.uploadMiBps) : '') + (act.downloadMiBps ? ' \u00b7 down ' + PL.mibps(act.downloadMiBps) : '') + (act.settled === false ? (Date.now() - Date.parse(x.windowEndUtc || x.endUtc) > 20 * 60000 ? ' (analysed early: open it to read the logs again)' : ' (logs still arriving)') : '')) : 'waiting for the Azure request logs';
+    if (x.kind === 'recorder') return (x.events || 0) + ' events, ' + (x.blobEvents || 0) + ' blobs';
+    if (x.testCase === 'LAT' && (x.operations || []).length) return x.operations.map(function (o) { return (R.OPS[o.op] || o.op) + ' p50 ' + PL.ms(o.p50); }).join(' \u00b7 ');
+    return (x.directions || []).map(function (d) { return d.direction + ' ' + PL.mibps(d.mibps); }).join(' \u00b7 ') || (x.opsPerSec ? PL.num(x.opsPerSec, 0) + ' ops/s' : '-');
+  }
+  // The figures the results list, the CSV export and the trend chart share (NaN = not measured).
+  function runFigures(x) {
+    const capt = x.kind === 'capture', a = x.activity || {};
+    const dir = function (k) { const d = (x.directions || []).find(function (y) { return y.direction === k; }); return d ? nv(d.mibps) : NaN; };
+    const lat = x.testCase === 'LAT' ? (x.operations || [])[0] : null;
+    return {
+      down: capt ? nv(a.downloadMiBps) : isFinite(dir('download')) ? dir('download') : dir('read'), up: capt ? nv(a.uploadMiBps) : dir('upload'),
+      ops: capt ? nv(a.opsPerSec) : nv(x.opsPerSec), p50: lat ? nv(lat.p50) : NaN,
+      requests: capt ? nv(a.requests) : nv(x.requests), errors: capt ? nv(a.failed) : nv(x.requestErrors)
+    };
+  }
+  function runHasEvidence(r) { return !!(r.hasMetrics || r.hasLogs || r.hasActivity || r.hasClassicLogs); }
+  function localDay(iso) { const t = Date.parse(iso); return isNaN(t) ? '' : new Date(t + PL.tzOffsetMs(t)).toISOString().substring(0, 10); }
+  function runMatches(r, f) {
+    const x = r.summary, nt = r.notes || {};
+    if (f.kind && runKindOf(x) !== f.kind) return false;
+    if (f.type && R.tcInfo(x).title !== f.type) return false;
+    if (f.target && runTargetText(x) !== f.target) return false;
+    if (f.tag && !(nt.tags || []).some(function (t) { return t.toLowerCase() === f.tag.toLowerCase(); })) return false;
+    if (f.verdict && (f.verdict === '-' ? !!nt.verdict : nt.verdict !== f.verdict)) return false;
+    if (f.ev === 'with' && !runHasEvidence(r)) return false;
+    if (f.ev === 'without' && runHasEvidence(r)) return false;
+    const day = localDay(x.startUtc);
+    if (f.from && day < f.from) return false;
+    if (f.to && day > f.to) return false;
+    if (f.q) {
+      const hay = [x.name, x.runId, runTargetText(x), R.tcInfo(x).title, (nt.tags || []).join(' '), nt.verdict, x.application].join(' ').toLowerCase();
+      if (f.q.toLowerCase().split(/\s+/).filter(Boolean).some(function (w) { return hay.indexOf(w) < 0; })) return false;
+    }
+    return true;
+  }
+  function csvCell(v) {
+    if (v === null || v === undefined || (typeof v === 'number' && !isFinite(v))) return '';
+    let s = String(v);
+    // Spreadsheets would run a text cell that starts like a formula (CSV injection).
+    if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) s = '\'' + s;
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function runsCsv(list) {
+    const r3 = function (v) { return isFinite(v) ? Math.round(v * 1000) / 1000 : NaN; };
+    const cols = [
+      ['run_id', function (r) { return r.summary.runId; }], ['name', function (r) { return r.summary.name; }], ['kind', function (r) { return runKindOf(r.summary); }],
+      ['type', function (r) { return R.tcInfo(r.summary).title; }], ['started_utc', function (r) { return r.summary.startUtc; }], ['ended_utc', function (r) { return r.summary.endUtc; }],
+      ['duration_s', function (r) { return r3((Date.parse(r.summary.endUtc) - Date.parse(r.summary.startUtc)) / 1000); }], ['target', function (r) { return runTargetText(r.summary); }],
+      ['status', function (r) { return r.summary.status; }], ['download_mibps', function (r) { return r3(runFigures(r.summary).down); }], ['upload_mibps', function (r) { return r3(runFigures(r.summary).up); }],
+      ['requests_per_sec', function (r) { return r3(runFigures(r.summary).ops); }], ['latency_p50_ms', function (r) { return r3(runFigures(r.summary).p50); }],
+      ['requests', function (r) { return runFigures(r.summary).requests; }], ['failed_requests', function (r) { return runFigures(r.summary).errors; }],
+      ['files', function (r) { return r.summary.files; }], ['files_failed', function (r) { return r.summary.filesFailed; }], ['measured', function (r) { return runMeasured(r.summary); }],
+      ['azure_metrics', function (r) { return r.hasMetrics ? 'yes' : 'no'; }], ['request_logs', function (r) { return r.hasLogs || r.hasActivity ? 'yes' : 'no'; }],
+      ['verdict', function (r) { return (r.notes || {}).verdict || ''; }], ['tags', function (r) { return ((r.notes || {}).tags || []).join('; '); }]
+    ];
+    return [cols.map(function (c) { return c[0]; }).join(',')].concat(list.map(function (r) { return cols.map(function (c) { return csvCell(c[1](r)); }).join(','); })).join('\r\n') + '\r\n';
+  }
+  function shortStamp(v) {
+    try { return new Intl.DateTimeFormat('en-GB', { timeZone: PL.timeZone, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(v)); }
+    catch (e) { return new Date(v).toISOString().substring(5, 16).replace('T', ' '); }
+  }
+  // How a measure developed over the selected runs, for example the same test repeated at different times of day.
+  function trendDialog(list) {
+    const MEASURES = [['down', 'Download MiB/s', PL.mibps], ['up', 'Upload MiB/s', PL.mibps], ['ops', 'Requests per second', function (v) { return PL.num(v, v >= 10 ? 0 : 1); }],
+      ['p50', 'Typical request time (latency tests)', PL.ms], ['requests', 'Requests', PL.int]];
+    const avail = MEASURES.filter(function (m) { return list.some(function (r) { return isFinite(runFigures(r.summary)[m[0]]); }); });
+    modal(function (box, close) {
+      box.appendChild(h('h2', null, 'Trend of ' + list.length + ' runs'));
+      box.appendChild(h('p', { class: 'muted small' }, 'Each point is one run, at its start time (' + PL.timeZone + '). Repeat the same test at different times of day to see whether the results hold.'));
+      if (!avail.length) { box.appendChild(h('div', { class: 'empty' }, 'These runs have no figures to chart yet.')); box.appendChild(h('div', { class: 'foot' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'Close'))); return; }
+      let key = avail[0][0];
+      const chart = h('div', { class: 'trend-chart' }), tbl = h('div', { class: 'tbl-wrap' });
+      const draw = function () {
+        const m = MEASURES.find(function (x) { return x[0] === key; });
+        const pts = list.map(function (r) { return { r: r, t: Date.parse(r.summary.startUtc), v: runFigures(r.summary)[key] }; }).filter(function (p) { return isFinite(p.v) && !isNaN(p.t); }).sort(function (a, b) { return a.t - b.t; });
+        PLC.line(chart, { series: [{ name: m[1], color: '#0f6cbd', points: pts.map(function (p) { return [p.t, p.v]; }), dots: true }], x: { type: 'time', format: shortStamp }, y: { format: m[2] }, height: 250, empty: 'No run has this measure.' });
+        PL.clear(tbl);
+        tbl.appendChild(h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Started'), h('th', null, 'Run'), h('th', { class: 'num' }, m[1]))),
+          h('tbody', null, pts.map(function (p) { return h('tr', null, h('td', { class: 'nowrap small' }, PL.local(p.r.summary.startUtc)), h('td', null, p.r.summary.name), h('td', { class: 'num' }, m[2](p.v))); }))));
+      };
+      box.appendChild(field('Measure', sel(avail.map(function (m) { return [m[0], m[1]]; }), key, function (v) { key = v; draw(); })));
+      box.appendChild(chart);
+      box.appendChild(tbl);
+      box.appendChild(h('div', { class: 'foot' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'Close')));
+      setTimeout(draw, 0);
+    });
+  }
+  function bulkTagDialog(ids, inUse) {
+    modal(function (box, close) {
+      const v = { add: '', remove: '' };
+      box.appendChild(h('h2', null, 'Tag ' + ids.length + ' run' + (ids.length === 1 ? '' : 's')));
+      box.appendChild(h('p', { class: 'muted small' }, 'Tags group runs, for example by PoC test case, site or campaign. Separate several tags with commas; a tag holds letters, digits, spaces and . _ : - (at most 32 characters, 10 per run).'));
+      box.appendChild(h('div', { class: 'form' },
+        field('Add tags', inp('', function (x) { v.add = x; }, { placeholder: 'for example TC1, Doha site' })),
+        field('Remove tags', inp('', function (x) { v.remove = x; }, { placeholder: inUse.slice(0, 4).join(', ') }), inUse.length ? 'In use: ' + inUse.join(', ') : null)));
+      box.appendChild(h('div', { class: 'foot' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'Cancel'),
+        btn('Apply', { cls: 'primary', onclick: async function () { const r = await api('POST', '/api/tags', { ids: ids, add: v.add, remove: v.remove }); close(); toast('Tags updated on ' + PL.int(r.updated) + ' run(s)', 'ok'); route(); } })));
+    });
+  }
+
   PAGES.results = async function (arg) {
     if (arg && arg.indexOf('compare:') === 0) return renderCompare(arg.substring(8).split(','));
     if (arg) return renderRunDetail(arg);
     const runs = await loadRuns();
     const chosen = S.compareSel = S.compareSel || new Set();
-    view.appendChild(pageHead('Step 6', 'Results and reports', 'Every saved run, with its Azure evidence status. Open a run for the full report, attach Azure Monitor metrics and logs, export a self-contained HTML report or an AI analysis pack (for GitHub Copilot or Microsoft 365 Copilot), or compare runs (for example Azure vs. on-premises storage).', [
-      btn('Compare selected', { cls: 'primary', disabled: chosen.size < 2, onclick: function () { location.hash = '#/results/compare:' + Array.from(chosen).join(','); } }),
+    const f = resFilter();
+    view.appendChild(pageHead('Step 6', 'Results and reports', 'Every saved run, with its Azure evidence status. Open a run for the full report, attach Azure Monitor metrics and logs, export a self-contained HTML report or an AI analysis pack (for GitHub Copilot or Microsoft 365 Copilot), or compare runs (for example Azure vs. on-premises storage). Filter and tag runs, export the list, or chart a measure over time.', [
       btn('Refresh', { icon: 'refresh', onclick: function () { route(); } })
     ], 'report'));
     if (!runs.length) { view.appendChild(h('div', { class: 'card empty' }, 'No runs yet. Transfer files, run a test (step 4), or capture or record an application test (step 5).')); return; }
+    const ids = new Set(runs.map(function (r) { return r.summary.runId; }));
+    Array.from(chosen).forEach(function (id) { if (!ids.has(id)) chosen.delete(id); });
+    const uniq = function (fn) { return Array.from(new Set(runs.map(fn).filter(Boolean))).sort(function (a, b) { return a.localeCompare(b); }); };
+    const allTags = Array.from(new Set([].concat.apply([], runs.map(function (r) { return (r.notes || {}).tags || []; })))).sort(function (a, b) { return a.localeCompare(b); });
+    const save = function () { try { sessionStorage.setItem(RES_KEY, JSON.stringify(f)); } catch (e) { } };
+    const opt = function (first, list) { return [['', first]].concat(list.map(function (x) { return [x, x]; })); };
+    const control = function (label, el) { return h('div', { class: 'field' }, h('label', null, label), el); };
+    const set = function (k) { return function (v) { f[k] = v; save(); draw(); }; };
+    const search = inp(f.q, set('q'), { type: 'search', placeholder: 'Name, run ID, target, tag, verdict' });
+    const filters = h('div', { class: 'res-filters' },
+      control('Search', search),
+      control('Kind', sel([['', 'All kinds'], ['tool', 'Tool-driven tests'], ['capture', 'App-driven captures'], ['recorder', 'Recorder sessions']], f.kind, set('kind'))),
+      control('Type', sel(opt('All types', uniq(function (r) { return R.tcInfo(r.summary).title; })), f.type, set('type'))),
+      control('Target', sel(opt('All targets', uniq(function (r) { return runTargetText(r.summary); })), f.target, set('target'))),
+      control('Tag', sel(opt('All tags', allTags), f.tag, set('tag'))),
+      control('Verdict', sel([['', 'Any verdict'], ['-', 'No verdict']].concat(uniq(function (r) { return (r.notes || {}).verdict; }).map(function (x) { return [x, x]; })), f.verdict, set('verdict'))),
+      control('Azure evidence', sel([['', 'Any'], ['with', 'Attached'], ['without', 'Not attached']], f.ev, set('ev'))),
+      control('From', inp(f.from, set('from'), { type: 'date' })),
+      control('To', inp(f.to, set('to'), { type: 'date' })),
+      control('Order', sel([['new', 'Newest first'], ['old', 'Oldest first'], ['name', 'Name']], f.sort, set('sort'))),
+      h('div', { class: 'field' }, h('label', null, '\u00a0'), btn('Clear', { cls: 'ghost', onclick: function () { Object.keys(f).forEach(function (k) { f[k] = k === 'sort' ? 'new' : ''; }); save(); route(); } })));
+    const count = h('span', { class: 'small muted' });
+    const bulk = h('div', { class: 'res-bulk' });
     const tb = h('tbody');
-    runs.forEach(function (r) {
-      const x = r.summary;
-      const capt = x.kind === 'capture';
-      const cb = h('input', { type: 'checkbox', checked: chosen.has(x.runId) ? true : null, disabled: x.kind === 'recorder' ? true : null });
-      cb.addEventListener('change', function () { if (cb.checked) chosen.add(x.runId); else chosen.delete(x.runId); route(); });
-      const fsT = x.target && x.target.kind === 'fs';
-      const target = x.target ? (fsT ? 'On-prem: ' + (x.target.fsPath || '') : capt ? (x.target.accountName || '') + (x.target.container ? '/' + x.target.container : '') + ' (observed)' : (x.target.accountName || '') + '/' + (x.target.container || '')) : '-';
-      const act = x.activity;
-      const tput = capt ? (act ? (act.tableMissing ? 'no request logs in the workspace' : PL.int(act.requests || 0) + ' requests' + (act.uploadMiBps ? ' \u00b7 up ' + PL.mibps(act.uploadMiBps) : '') + (act.downloadMiBps ? ' \u00b7 down ' + PL.mibps(act.downloadMiBps) : '') + (act.settled === false ? (Date.now() - Date.parse(x.windowEndUtc || x.endUtc) > 20 * 60000 ? ' (analysed early: open it to read the logs again)' : ' (logs still arriving)') : '')) : 'waiting for the Azure request logs')
-        : x.kind === 'recorder' ? (x.events || 0) + ' events, ' + (x.blobEvents || 0) + ' blobs'
-        : x.testCase === 'LAT' && (x.operations || []).length ? x.operations.map(function (o) { return (R.OPS[o.op] || o.op) + ' p50 ' + PL.ms(o.p50); }).join(' \u00b7 ')
-        : (x.directions || []).map(function (d) { return d.direction + ' ' + PL.mibps(d.mibps); }).join(' \u00b7 ') || (x.opsPerSec ? PL.num(x.opsPerSec, 0) + ' ops/s' : '-');
-      tb.appendChild(h('tr', null, h('td', null, cb),
-        h('td', { class: 'nowrap small' }, PL.local(x.startUtc)),
-        h('td', null, h('a', { href: '#/results/' + encodeURIComponent(x.runId) }, h('b', null, x.name)), h('div', { class: 'small muted mono' }, x.runId)),
-        h('td', null, x.kind === 'recorder' ? tag('App session \u00b7 ' + R.tcInfo(x).title, 'info') : capt ? tag('App activity \u00b7 ' + R.tcInfo(x).title, 'info') : tag(R.tcInfo(x).title, 'info')),
-        h('td', { class: 'ell small', title: target }, x.target ? [ico(fsT ? 'file-share' : 'storage-account', 16), ' ', target] : target),
-        h('td', null, x.status === 'completed' && !x.filesFailed && !x.requestErrors ? tag('completed', 'ok') : tag(x.status + (x.filesFailed ? ', ' + x.filesFailed + ' failed' : ''), x.status === 'completed' ? 'warn' : 'bad')),
-        h('td', { class: 'small' }, tput),
-        h('td', { class: 'nowrap' }, fsT ? h('span', { class: 'small muted' }, 'not applicable') : [evChip(r, 'metrics'), ' ', capt ? actChip(r) : evChip(r, 'logs')], r.hasClassicLogs ? ' ' : null, r.hasClassicLogs ? itag('container', 'storage logs', 'ok') : null),
-        h('td', { class: 'right nowrap' }, h('a', { class: 'btn sm', href: '#/results/' + encodeURIComponent(x.runId) }, 'Open'), ' ',
-          btn('', { cls: 'sm ghost', icon: 'trash', title: 'Delete run', onclick: async function () { if (!(await confirmBox('Delete run ' + x.runId + '?', 'Removes run.json, the report and any attached Azure evidence from ' + r.dir + '. This cannot be undone.', 'Delete', 'danger'))) return; await api('POST', '/api/runs/' + encodeURIComponent(x.runId) + '/delete'); chosen.delete(x.runId); toast('Run deleted', 'ok'); route(); } }))));
-    });
-    view.appendChild(h('div', { class: 'card' }, h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Started'), h('th', null, 'Run'), h('th', null, 'Type'), h('th', null, 'Target'), h('th', null, 'Result'), h('th', null, 'Measured'), h('th', null, 'Azure evidence'), h('th', null, ''))), tb))));
+    const all = h('input', { type: 'checkbox', title: 'Select every run shown' });
+    view.appendChild(h('div', { class: 'card' }, filters, h('div', { class: 'res-bar' }, count, bulk),
+      h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, all), h('th', null, 'Started'), h('th', null, 'Run'), h('th', null, 'Type'), h('th', null, 'Target'), h('th', null, 'Result'), h('th', null, 'Measured'), h('th', null, 'Azure evidence'), h('th', null, ''))), tb))));
+    let shown = [];
+    const selected = function () { return runs.filter(function (r) { return chosen.has(r.summary.runId); }); };
+    const drawBulk = function () {
+      const sl = selected(), n = sl.length, cmp = sl.filter(function (r) { return r.summary.kind !== 'recorder'; });
+      const hidden = sl.filter(function (r) { return shown.indexOf(r) < 0; }).length;
+      PL.clear(bulk);
+      bulk.appendChild(h('span', { class: 'small' }, n ? [h('b', null, PL.int(n) + ' selected'), hidden ? ' (' + PL.int(hidden) + ' not shown by the filters)' : ''] : 'Select runs for bulk actions'));
+      if (n) bulk.appendChild(btn('Clear selection', { cls: 'sm ghost', onclick: function () { chosen.clear(); draw(); } }));
+      bulk.appendChild(btn('Compare selected', { cls: 'sm primary', disabled: cmp.length < 2 || cmp.length !== n, title: 'Compare two or more runs side by side (recorder sessions cannot be compared)', onclick: function () { location.hash = '#/results/compare:' + cmp.map(function (r) { return r.summary.runId; }).join(','); } }));
+      bulk.appendChild(btn('Tag', { cls: 'sm', icon: 'tag', disabled: !n, onclick: function () { bulkTagDialog(sl.map(function (r) { return r.summary.runId; }), allTags); } }));
+      bulk.appendChild(btn('Trend', { cls: 'sm', disabled: n < 2, title: 'Chart a measure of the selected runs over time', onclick: function () { trendDialog(sl); } }));
+      bulk.appendChild(btn('Export CSV', { cls: 'sm', icon: 'download', title: n ? 'The selected runs' : 'Every run shown', onclick: function () { const list = n ? sl : shown; PL.download('Azure-Storage-Performance-Runs-' + new Date().toISOString().substring(0, 10) + '.csv', '\ufeff' + runsCsv(list), 'text/csv'); toast(PL.int(list.length) + ' run(s) exported to Downloads', 'ok'); } }));
+      bulk.appendChild(btn('Delete', { cls: 'sm ghost', icon: 'trash', disabled: !n, onclick: async function () {
+        if (!(await confirmBox('Delete ' + PL.int(n) + ' run' + (n === 1 ? '' : 's') + '?', 'Removes each run folder (run.json, the report and any attached Azure evidence) from the data folder. This cannot be undone.', 'Delete', 'danger'))) return;
+        let ok = 0; const errs = [];
+        for (const r of sl) { try { await api('POST', '/api/runs/' + encodeURIComponent(r.summary.runId) + '/delete'); ok++; chosen.delete(r.summary.runId); } catch (e) { errs.push(r.summary.runId + ': ' + e.message); } }
+        toast(PL.int(ok) + ' run(s) deleted' + (errs.length ? '; not deleted: ' + errs.join('; ') : ''), errs.length ? 'bad' : 'ok', errs.length ? 12000 : 4500);
+        route();
+      } }));
+    };
+    const draw = function () {
+      shown = runs.filter(function (r) { return runMatches(r, f); });
+      if (f.sort === 'old') shown.reverse();
+      else if (f.sort === 'name') shown.sort(function (a, b) { return String(a.summary.name || '').localeCompare(String(b.summary.name || '')); });
+      count.textContent = PL.int(shown.length) + ' of ' + PL.int(runs.length) + ' runs';
+      all.checked = shown.length > 0 && shown.every(function (r) { return chosen.has(r.summary.runId); });
+      PL.clear(tb);
+      if (!shown.length) tb.appendChild(h('tr', null, h('td', { colspan: 9, class: 'empty' }, 'No run matches the filters.')));
+      shown.forEach(function (r) {
+        const x = r.summary, nt = r.notes || {};
+        const capt = x.kind === 'capture', fsT = x.target && x.target.kind === 'fs';
+        const cb = h('input', { type: 'checkbox', checked: chosen.has(x.runId) ? true : null });
+        cb.addEventListener('change', function () { if (cb.checked) chosen.add(x.runId); else chosen.delete(x.runId); cb.closest('tr').classList.toggle('sel', cb.checked); all.checked = shown.every(function (y) { return chosen.has(y.summary.runId); }); drawBulk(); });
+        const target = runTargetText(x);
+        tb.appendChild(h('tr', { class: chosen.has(x.runId) ? 'sel' : null }, h('td', null, cb),
+          h('td', { class: 'nowrap small' }, PL.local(x.startUtc)),
+          h('td', null, h('a', { href: '#/results/' + encodeURIComponent(x.runId) }, h('b', null, x.name)), h('div', { class: 'small muted mono' }, x.runId), nt.verdict ? h('div', { class: 'small' }, nt.verdict) : null,
+            (nt.tags || []).length ? h('div', { class: 'chips res-tags' }, nt.tags.map(function (t) { return h('button', { type: 'button', class: 'tag tag-btn', title: 'Show only runs tagged ' + t, onclick: function () { f.tag = t; save(); route(); } }, t); })) : null),
+          h('td', null, (function (t) { t.classList.add('wrap-tag'); return t; })(tag((x.kind === 'recorder' ? 'App session \u00b7 ' : capt ? 'App activity \u00b7 ' : '') + R.tcInfo(x).title, 'info'))),
+          h('td', { class: 'ell small', title: target }, x.target ? [ico(fsT ? 'file-share' : 'storage-account', 16), ' ', target] : target),
+          h('td', null, x.status === 'completed' && !x.filesFailed && !x.requestErrors ? tag('completed', 'ok') : tag(x.status + (x.filesFailed ? ', ' + x.filesFailed + ' failed' : ''), x.status === 'completed' ? 'warn' : 'bad')),
+          h('td', { class: 'small res-measured' }, runMeasured(x)),
+          h('td', { class: 'nowrap' }, fsT ? h('span', { class: 'small muted' }, 'not applicable') : [evChip(r, 'metrics'), ' ', capt ? actChip(r) : evChip(r, 'logs')], r.hasClassicLogs ? ' ' : null, r.hasClassicLogs ? itag('container', 'storage logs', 'ok') : null),
+          h('td', { class: 'right nowrap' }, h('a', { class: 'btn sm', href: '#/results/' + encodeURIComponent(x.runId) }, 'Open'), ' ',
+            btn('', { cls: 'sm ghost', icon: 'trash', title: 'Delete run', onclick: async function () { if (!(await confirmBox('Delete run ' + x.runId + '?', 'Removes run.json, the report and any attached Azure evidence from ' + r.dir + '. This cannot be undone.', 'Delete', 'danger'))) return; await api('POST', '/api/runs/' + encodeURIComponent(x.runId) + '/delete'); chosen.delete(x.runId); toast('Run deleted', 'ok'); route(); } }))));
+      });
+      drawBulk();
+    };
+    all.addEventListener('change', function () { shown.forEach(function (r) { if (all.checked) chosen.add(r.summary.runId); else chosen.delete(r.summary.runId); }); draw(); });
+    draw();
   };
 
   async function renderRunDetail(id) {
@@ -3444,7 +3876,8 @@
         try {
           step('Preparing the analysis files', 0.03);
           const bundle = bundleIn || await api('GET', '/api/runs/' + encodeURIComponent(id));
-          const files = PLA.build(bundle, { toolVersion: S.engine.version });
+          const trail = await api('GET', '/api/audit?limit=5000').catch(function () { return { entries: [] }; });
+          const files = PLA.build(bundle, { toolVersion: S.engine.version, audit: (trail.entries || []).filter(function (e) { return e.runId === id && e.action !== 'aipack.build' && e.action !== 'aipack.download'; }) });
           step('Sending ' + files.length + ' files to the engine', 0.06);
           const job = await api('POST', '/api/runs/' + encodeURIComponent(id) + '/ai-pack', { pdf: o.pdf, files: files });
           const res = await waitJob(job.jobId, function (j) { step((j.message || 'Working') + '...', j.progress || 0.1); });
@@ -3477,15 +3910,16 @@
   function editNotes(id, notes) {
     notes = notes || {};
     modal(function (box, close) {
-      const n = { text: notes.text || '', verdict: notes.verdict || '', author: notes.author || S.settings.operator || '' };
+      const n = { text: notes.text || '', verdict: notes.verdict || '', author: notes.author || S.settings.operator || '', tags: (notes.tags || []).join(', ') };
       box.appendChild(h('h2', null, 'Notes and verdict'));
       box.appendChild(h('p', { class: 'muted small' }, 'Saved next to the run (notes.json) and shown in the report; the measurement data itself is never changed.'));
       box.appendChild(h('div', { class: 'form' },
         field('Verdict', sel([['', '(none)'], ['Meets expectations', 'Meets expectations'], ['Meets expectations with notes', 'Meets expectations with notes'], ['Does not meet expectations', 'Does not meet expectations'], ['Inconclusive - repeat', 'Inconclusive - repeat']], n.verdict, function (v) { n.verdict = v; })),
         field('Analyst', inp(n.author, function (v) { n.author = v; })),
+        field('Tags', inp(n.tags, function (v) { n.tags = v; }, { placeholder: 'for example TC1, Doha site' }), 'Separate tags with commas: letters, digits, spaces and . _ : - (at most 32 characters, 10 per run). Results & reports filters by tag.'),
         field('Notes', h('textarea', { rows: 6, oninput: function (e) { n.text = e.target.value; } }, n.text))));
       box.appendChild(h('div', { class: 'foot' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'Cancel'),
-        h('button', { type: 'button', class: 'btn primary', onclick: async function () { await api('POST', '/api/runs/' + encodeURIComponent(id) + '/notes', n); close(); route(); toast('Notes saved', 'ok'); } }, 'Save')));
+        btn('Save', { cls: 'primary', onclick: async function () { await api('POST', '/api/runs/' + encodeURIComponent(id) + '/notes', n); close(); route(); toast('Notes saved', 'ok'); } })));
     });
   }
 
@@ -3501,6 +3935,352 @@
       btn('Print / PDF', { cls: 'sm', icon: 'print', onclick: function () { window.print(); } }));
     PL.clear(host);
     R.renderCompare(host, bundles, { toolbar: toolbar, generatedUtc: new Date().toISOString(), data: { toolVersion: S.engine.version } });
+  }
+
+  // =================================================================== PoC scorecard
+  // The acceptance test cases of the proof of concept, the runs that prove them and the sign-off, saved in data/poc.json.
+  // poc.js evaluates every case from the linked runs' own data, so this page and the exported scorecard always agree.
+  const POC_DECISIONS = [['', 'Pending'], ['approved', 'Approved'], ['conditional', 'Approved with conditions'], ['rejected', 'Rejected']];
+  const POC_ID_RX = /^[A-Za-z0-9_-]{1,24}$/;
+  function pocNextId(cases) {
+    const ids = cases.map(function (c) { return String(c.id).toUpperCase(); });
+    let i = 1;
+    while (ids.indexOf('TC' + i) >= 0) i++;
+    return 'TC' + i;
+  }
+  function pocBlank(cases, source, test, criteria) {
+    return { id: pocNextId(cases), title: R.pocTestTitle(source, test), source: source, test: test, criteria: (criteria || []).filter(Boolean), runs: [], owner: '', notes: '', status: '', statusNote: '' };
+  }
+  // The test cases of a template, numbered after the existing ones. Throughput and response-time criteria come from the
+  // acceptance targets in Settings; the checks that need no target (no failed or throttled requests) are always there.
+  function pocTemplate(kind, existing) {
+    const t = planExtras().targets || {}, out = [];
+    const target = function (metric, v) { return v > 0 ? { metric: metric, op: R.POC_METRICS[metric].op, value: v } : null; };
+    const none = function (metric) { return { metric: metric, op: '<=', value: 0 }; };
+    const add = function (source, test, crit) { out.push(pocBlank(existing.concat(out), source, test, crit)); };
+    if (kind === 'app' || kind === 'both') {
+      add('capture', 'UPLOAD', [target('uploadMiBps', t.uploadMiBps), none('errorPct')]);
+      add('capture', 'DOWNLOAD', [target('downloadMiBps', t.downloadMiBps), none('errorPct')]);
+      add('capture', 'CONCUR', [none('throttled')]);
+      add('capture', 'IOPS', [target('p95Ms', t.latencyP95Ms), none('throttled')]);
+      add('capture', 'LAT', [target('p95Ms', t.latencyP95Ms)]);
+      add('capture', 'META', []);
+      add('capture', 'DEL', [none('errorPct')]);
+    }
+    if (kind === 'tool' || kind === 'both') {
+      add('tool', 'BULK', [target('downloadMiBps', t.downloadMiBps), none('errorPct')]);
+      add('tool', 'MULTI', [target('downloadMiBps', t.downloadMiBps), none('errorPct')]);
+      add('tool', 'THR', [target('downloadMiBps', t.downloadMiBps)]);
+      add('tool', 'LAT', [target('p95Ms', t.latencyP95Ms)]);
+      add('tool', 'IOPS', [target('opsPerSec', t.iopsMin)]);
+    }
+    return out;
+  }
+  // A new criterion: the first measure of the test not used yet, with its target from Settings when there is one.
+  function pocNewCriterion(c) {
+    const t = planExtras().targets || {}, keys = R.pocMetricsFor(c.source, c.test), used = c.criteria.map(function (k) { return k.metric; });
+    const metric = keys.find(function (k) { return used.indexOf(k) < 0; }) || keys[0];
+    const v = { uploadMiBps: t.uploadMiBps, downloadMiBps: t.downloadMiBps, p95Ms: t.latencyP95Ms, opsPerSec: c.source === 'tool' ? t.iopsMin : 0, errorPct: 0, throttled: 0, plannedPct: 100, stablePct: 90 }[metric];
+    return { metric: metric, op: R.POC_METRICS[metric].op, value: v > 0 || metric === 'errorPct' || metric === 'throttled' ? v : '' };
+  }
+  // The saved runs that can prove a case: those tagged with its ID or title first, then the most recent.
+  function pocCandidates(c, runs) {
+    const id = String(c.id || '').toLowerCase(), title = String(c.title || '').toLowerCase();
+    return runs.filter(function (r) { return R.pocEligible(c, r.summary); }).map(function (r) {
+      const tags = ((r.notes || {}).tags || []).map(function (t) { return t.toLowerCase(); });
+      return { r: r, x: r.summary, suggested: (!!id && tags.indexOf(id) >= 0) || (!!title && tags.indexOf(title) >= 0) };
+    }).sort(function (a, b) { return (b.suggested - a.suggested) || String(b.x.startUtc).localeCompare(String(a.x.startUtc)); });
+  }
+  // The full data of the linked runs (kept for the visit of the page): what the evaluation reads. A run that cannot be read
+  // counts as missing.
+  async function pocBundles(ids) {
+    const cache = S.pocCache = S.pocCache || {};
+    const need = ids.filter(function (id) { return !(id in cache); });
+    let i = 0;
+    const worker = async function () {
+      while (i < need.length) {
+        const id = need[i++];
+        try { cache[id] = await api('GET', '/api/runs/' + encodeURIComponent(id)); } catch (e) { cache[id] = null; }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    return cache;
+  }
+  function pocLinked() { return Array.from(new Set([].concat.apply([], ((S.poc && S.poc.cases) || []).map(function (c) { return c.runs || []; })))); }
+  function pocSavedText(text) { const el = document.getElementById('poc-saved'); if (el) el.textContent = text; }
+  // Saves the plan: now (returns a promise), or 0.6 s after the last change.
+  function pocSave(now) {
+    clearTimeout(S.pocSaveT);
+    const go = async function () {
+      if (!S.poc) return;
+      const saved = await api('POST', '/api/poc', S.poc);
+      S.poc.updatedUtc = saved.updatedUtc;
+      pocSavedText('Saved ' + PL.local(saved.updatedUtc, true));
+      renderNavDone();
+    };
+    if (now) return go();
+    pocSavedText('Saving\u2026');
+    S.pocSaveT = setTimeout(function () { go().catch(function (e) { pocSavedText('Not saved: ' + e.message); toast('The PoC plan was not saved: ' + e.message, 'bad'); }); }, 600);
+    return null;
+  }
+  async function pocExport() {
+    await pocSave(true);
+    const html = await apiText('POST', '/api/poc/report');
+    PL.download('Azure-Storage-PoC-Scorecard-' + new Date().toISOString().substring(0, 10) + '.html', html, 'text/html');
+    toast('Scorecard saved to Downloads', 'ok');
+  }
+  function pocSignedText(p) {
+    const list = ((p && p.signoff) || []).filter(function (s) { return s.decision; });
+    if (!list.length || list.some(function (s) { return s.decision === 'rejected'; })) return '';
+    return 'signed off by ' + list.map(function (s) { return s.name || s.role || 'unnamed'; }).join(', ');
+  }
+
+  PAGES.poc = async function (arg) {
+    S.pocCache = {};
+    const got = await Promise.all([api('GET', '/api/poc'), loadRuns()]);
+    S.poc = got[0] && Array.isArray(got[0].cases) ? got[0] : null;
+    const runs = got[1], scorecard = arg === 'scorecard' && S.poc;
+    if (!scorecard) view.appendChild(pageHead('Step 7', 'PoC scorecard', 'The acceptance test cases of the proof of concept, the runs that prove each one, and the sign-off. Every case is evaluated from its runs\' own data (the figures their reports show), and the scorecard exports as one self-contained HTML file with the evidence inside.',
+      S.poc ? [btn('Export scorecard', { cls: 'primary', icon: 'download', title: 'One HTML file with the scorecard and every linked run, for the customer and the sign-off', onclick: pocExport })] : null, 'goal'));
+    if (!S.poc) return pocStart();
+    view.appendChild(h('div', { class: 'tabs no-print', role: 'tablist' },
+      h('a', { class: 'tab' + (scorecard ? '' : ' active'), href: '#/poc', role: 'tab', 'aria-selected': scorecard ? 'false' : 'true' }, 'Plan and evidence'),
+      h('a', { class: 'tab' + (scorecard ? ' active' : ''), href: '#/poc/scorecard', role: 'tab', 'aria-selected': scorecard ? 'true' : 'false' }, 'Scorecard')));
+    const host = h('div');
+    view.appendChild(host);
+    host.appendChild(h('div', { class: 'progress indet' }, h('div')));
+    await pocBundles(pocLinked());
+    PL.clear(host);
+    if (scorecard) {
+      const trail = await api('GET', '/api/audit?limit=5000').catch(function () { return { entries: [] }; });
+      const toolbar = h('div', { class: 'rpt-toolbar' },
+        h('a', { class: 'btn sm', href: '#/poc' }, '\u2190 Plan and evidence'), h('span', { class: 'grow' }),
+        btn('Export scorecard', { cls: 'sm primary', icon: 'download', onclick: pocExport }),
+        btn('Print / PDF', { cls: 'sm', icon: 'print', onclick: function () { window.print(); } }));
+      const rh = h('div', { class: 'report-host' });
+      host.appendChild(rh);
+      R.renderScorecard(rh, S.poc, S.pocCache, { toolbar: toolbar, generatedUtc: new Date().toISOString(), data: { toolVersion: S.engine.version, audit: trail.entries || [] } });
+      return;
+    }
+    pocPlanView(host, runs);
+  };
+
+  function pocStart() {
+    const s = S.settings, az = S.targets.azure, v = { kind: 'both' };
+    const base = { name: String(s.project || '').trim() || 'Storage proof of concept', customer: String(s.customer || '').trim(), account: String(s.account || (az && az.accountName) || '').trim(), objective: '' };
+    const t = targetsText();
+    view.appendChild(h('div', { class: 'card poc-start' },
+      h('h2', null, 'Start the PoC plan'),
+      h('p', { class: 'muted' }, 'Choose the test cases to begin with. You can add, change and remove test cases at any time; the plan is saved in the data folder (poc.json) as you work.'),
+      h('div', { class: 'form cols2' },
+        field('PoC name', inp(base.name, function (x) { base.name = x; }, { maxlength: 120 })),
+        field('Customer', inp(base.customer, function (x) { base.customer = x; }, { maxlength: 120 })),
+        field('Storage account', inp(base.account, function (x) { base.account = x; }, { maxlength: 120 }), 'The account the proof of concept is about'),
+        field('Test cases', sel([['both', 'App-driven and tool-driven tests (12 cases)'], ['app', 'App-driven tests: the 7 sub-tests of an activity capture'], ['tool', 'Tool-driven tests: bulk retrieval, concurrent users, throughput, latency, IOPS'], ['none', 'None: start with an empty plan']], v.kind, function (x) { v.kind = x; }))),
+      R.note(t ? 'The acceptance criteria come from the targets in Settings (' + t + '), and every case also checks what needs no target: no failed or throttled requests. Each criterion can be changed per case.'
+        : 'There are no acceptance targets in Settings, so the cases start with the checks that need no target (no failed or throttled requests). Set throughput and response-time targets in Settings > Planning & targets first, or add criteria to each case later.', t ? 'info' : 'warn'),
+      h('div', { class: 'poc-start-go' },
+        btn('Create the PoC plan', { cls: 'primary', icon: 'check', onclick: async function () {
+          S.poc = Object.assign(base, { cases: pocTemplate(v.kind, []), signoff: [] });
+          await pocSave(true);
+          toast('PoC plan created', 'ok');
+          route();
+        } }),
+        h('button', { type: 'button', class: 'btn ghost', onclick: function () { openSettings('planning'); } }, 'Acceptance targets in Settings'))));
+  }
+
+  function pocPlanView(host, runs) {
+    const P = S.poc;
+    P.signoff = P.signoff || [];
+    const strip = h('div', { class: 'card poc-strip' });
+    const tbody = h('tbody');
+    let results = [];
+    const evaluate = function () { results = P.cases.map(function (c) { return R.pocEvaluate(c, S.pocCache); }); return R.pocSummary(results, P); };
+    const TONE = { ok: 'ok', bad: 'bad', warn: 'warn', info: 'info', na: '' };
+    const drawStrip = function (sum) {
+      PL.clear(strip);
+      strip.className = 'card poc-strip ' + sum.verdict.tone;
+      strip.appendChild(h('div', { class: 'poc-strip-main' }, h('div', { class: 'eyebrow' }, sum.verdict.label), h('h2', null, sum.verdict.title), h('p', { class: 'small muted' }, sum.verdict.text)));
+      const chips = h('div', { class: 'chips' });
+      ['passed', 'failed', 'check', 'notcarried', 'pending', 'notrun', 'measured', 'waived', 'na'].forEach(function (k) { if (sum.count[k]) chips.appendChild(tag(PL.int(sum.count[k]) + ' ' + R.POC_STATUS[k].label.toLowerCase(), TONE[R.POC_STATUS[k].tone])); });
+      strip.appendChild(chips);
+    };
+    const afterEdit = async function () { await pocBundles(pocLinked()); await pocSave(true); refresh(); };
+    const drawCases = function () {
+      PL.clear(tbody);
+      if (!results.length) tbody.appendChild(h('tr', null, h('td', { colspan: 6, class: 'empty' }, 'No test cases yet: add one, or add the cases of a template.')));
+      results.forEach(function (r, i) {
+        const c = r.c, cands = pocCandidates(c, runs).filter(function (x) { return c.runs.indexOf(x.x.runId) < 0; });
+        const newest = Math.max.apply(null, [0].concat(r.runs.map(function (x) { return Date.parse(x.startUtc || '') || 0; })));
+        const newer = cands.filter(function (x) { return Date.parse(x.x.startUtc) > newest; });
+        const pick = c.status === 'waived' || c.status === 'na' ? null : c.runs.length ? newer[0] : cands[0];
+        const x = r.decisive || r.latest, ev = [];
+        if (x) ev.push(x.run ? h('a', { href: '#/results/' + encodeURIComponent(x.id) }, x.name) : h('span', { class: 'mono' }, x.id),
+          h('div', { class: 'small muted' }, (x.run ? PL.local(x.startUtc) : 'missing') + (r.decisive ? '' : ' \u00b7 ' + R.POC_RUN_STATE[x.state]) + (c.runs.length > 1 ? ' \u00b7 ' + PL.int(c.runs.length) + ' runs linked' : '')));
+        else ev.push(h('div', { class: 'muted' }, cands.length ? PL.int(cands.length) + ' matching run' + (cands.length === 1 ? '' : 's') : 'No matching run yet'));
+        if (pick) ev.push(btn(c.runs.length ? 'Link the newer run' : pick.suggested ? 'Link the suggested run' : 'Link the latest run', { cls: 'sm poc-link', title: pick.x.name + ' (' + PL.local(pick.x.startUtc) + ')', onclick: async function () {
+          c.runs = c.runs.concat([pick.x.runId]).slice(-50);
+          await afterEdit();
+          toast(c.id + ': linked ' + pick.x.name, 'ok');
+        } }));
+        tbody.appendChild(h('tr', { 'data-case': c.id },
+          h('td', { class: 'mono nowrap' }, c.id),
+          h('td', null, h('b', null, c.title || R.pocTestTitle(c.source, c.test)), h('div', { class: 'small muted' }, R.pocTestLabel(c) + (c.owner ? ' \u00b7 ' + c.owner : ''))),
+          h('td', { class: 'small' }, (c.criteria || []).length ? h('ul', { class: 'poc-crit-list' }, c.criteria.map(function (k) { return h('li', null, R.pocCritText(k)); })) : h('span', { class: 'muted' }, 'None: measured only')),
+          h('td', { class: 'small poc-ev' }, ev),
+          h('td', { class: 'poc-res' }, R.pocStatusChip(r.status), r.manual ? h('span', { class: 'small muted' }, ' PoC team decision') : null, h('div', { class: 'small poc-why', title: r.why }, r.why)),
+          h('td', { class: 'right nowrap' },
+            btn('Edit', { cls: 'sm', onclick: function () { pocCaseDialog(c, runs, afterEdit); } }), ' ',
+            btn('', { cls: 'sm ghost', icon: 'up', title: 'Move up', disabled: i === 0, onclick: function () { const k = P.cases.indexOf(c); P.cases.splice(k - 1, 0, P.cases.splice(k, 1)[0]); pocSave(); refresh(); } }),
+            btn('', { cls: 'sm ghost', icon: 'down', title: 'Move down', disabled: i === results.length - 1, onclick: function () { const k = P.cases.indexOf(c); P.cases.splice(k + 1, 0, P.cases.splice(k, 1)[0]); pocSave(); refresh(); } }),
+            btn('', { cls: 'sm ghost', icon: 'trash', title: 'Remove the test case', onclick: async function () {
+              if (!(await confirmBox('Remove test case ' + c.id + '?', 'Its criteria and links are removed from the plan. The runs themselves and their reports stay.', 'Remove', 'danger'))) return;
+              P.cases.splice(P.cases.indexOf(c), 1);
+              await pocSave(true);
+              refresh();
+            } }))));
+      });
+    };
+    const refresh = function () { const sum = evaluate(); drawStrip(sum); drawCases(); };
+
+    host.appendChild(strip);
+    host.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-h' }, h('h2', null, 'Proof of concept'), h('span', { class: 'small muted', id: 'poc-saved' }, P.updatedUtc ? 'Saved ' + PL.local(P.updatedUtc, true) : '')),
+      h('div', { class: 'form cols2' },
+        field('PoC name', inp(P.name, function (x) { P.name = x; pocSave(); }, { maxlength: 120 })),
+        field('Customer', inp(P.customer, function (x) { P.customer = x; pocSave(); }, { maxlength: 120 })),
+        field('Storage account', inp(P.account, function (x) { P.account = x; pocSave(); }, { maxlength: 120 })),
+        field('Objective', h('textarea', { rows: 2, maxlength: 4000, placeholder: 'What the proof of concept has to show, for example: the document system stores and retrieves documents in Azure Blob Storage at least as fast as on the current file server.', oninput: function (e) { P.objective = e.target.value; pocSave(); } }, P.objective || ''), null, 'full'))));
+    host.appendChild(h('div', { class: 'card mt' },
+      h('div', { class: 'card-h' }, h('div', null, h('h2', null, 'Test cases'),
+        h('p', { class: 'small muted' }, 'Link each case to the runs that prove it; when several are linked, the most recent one with a measurement decides. Tag runs with the case ID (for example TC1) on Results & reports and they are suggested first.')),
+        h('div', { class: 'actions' },
+          sel([['', 'Add the cases of a template\u2026'], ['app', 'App-driven tests (7 cases)'], ['tool', 'Tool-driven tests (5 cases)']], '', async function (k) {
+            if (!k) return;
+            const add = pocTemplate(k, P.cases);
+            if (P.cases.length + add.length > 60) { toast('A PoC plan holds at most 60 test cases.', 'bad'); route(); return; }
+            P.cases = P.cases.concat(add);
+            await pocSave(true);
+            toast(PL.int(add.length) + ' test cases added', 'ok');
+            route();
+          }),
+          btn('Add test case', { cls: 'primary', disabled: P.cases.length >= 60, onclick: function () { pocCaseDialog(null, runs, afterEdit); } }))),
+      h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl poc-cases' }, h('thead', null, h('tr', null, h('th', null, 'Case'), h('th', null, 'Test case'), h('th', null, 'Acceptance criteria'), h('th', null, 'Evidence'), h('th', null, 'Result'), h('th', null, ''))), tbody))));
+
+    const signBox = h('div', { class: 'poc-sign' });
+    const drawSign = function () {
+      PL.clear(signBox);
+      if (!P.signoff.length) signBox.appendChild(h('p', { class: 'small muted' }, 'Nobody is listed yet. Add the people who review the results, and record their decision when they have made it.'));
+      P.signoff.forEach(function (s, i) {
+        const top = i === 0;
+        signBox.appendChild(h('div', { class: 'poc-sign-row' },
+          field(top ? 'Role' : null, inp(s.role, function (x) { s.role = x; pocSave(); }, { maxlength: 80, placeholder: 'e.g. Customer IT lead' })),
+          field(top ? 'Name' : null, inp(s.name, function (x) { s.name = x; pocSave(); }, { maxlength: 120 })),
+          field(top ? 'Date' : null, inp(s.date, function (x) { s.date = x; pocSave(); }, { type: 'date' })),
+          field(top ? 'Decision' : null, sel(POC_DECISIONS, s.decision, function (x) { s.decision = x; pocSave(); drawStrip(R.pocSummary(results, P)); })),
+          field(top ? 'Comment' : null, inp(s.comment, function (x) { s.comment = x; pocSave(); }, { maxlength: 400 })),
+          h('div', { class: 'field' }, top ? h('label', null, '\u00a0') : null, btn('', { cls: 'sm ghost', icon: 'trash', title: 'Remove', onclick: function () { P.signoff.splice(i, 1); pocSave(); drawSign(); drawStrip(R.pocSummary(results, P)); } }))));
+      });
+      signBox.appendChild(btn('Add a person', { cls: 'sm', disabled: P.signoff.length >= 10, onclick: function () { P.signoff.push({ role: P.signoff.length ? 'Microsoft or partner' : 'Customer', name: '', date: '', decision: '', comment: '' }); pocSave(); drawSign(); } }));
+    };
+    host.appendChild(h('div', { class: 'card mt' }, h('h2', null, 'Sign-off'), h('p', { class: 'small muted' }, 'Who reviews the results, and their decision. The exported scorecard lists them, with room for signatures when printed.'), signBox));
+    host.appendChild(h('div', { class: 'card mt poc-danger' },
+      h('div', null, h('b', null, 'Delete the PoC plan'), h('div', { class: 'small muted' }, 'Removes poc.json from the data folder: the test cases, their links and the sign-off. The runs and their reports stay.')),
+      btn('Delete the plan', { cls: 'danger', onclick: async function () {
+        if (!(await confirmBox('Delete the PoC plan?', 'The test cases, their links to runs and the sign-off are removed. The runs and their reports stay. This cannot be undone; export the scorecard first if you need a copy.', 'Delete', 'danger'))) return;
+        clearTimeout(S.pocSaveT);
+        await api('POST', '/api/poc/delete');
+        S.poc = null;
+        renderNavDone();
+        toast('PoC plan deleted', 'ok');
+        route();
+      } })));
+    refresh();
+    drawSign();
+  }
+
+  function pocCaseDialog(orig, runs, done) {
+    const P = S.poc, isNew = !orig;
+    const c = isNew ? pocBlank(P.cases, 'capture', 'UPLOAD', []) : JSON.parse(JSON.stringify(orig));
+    let autoTitle = isNew || c.title === R.pocTestTitle(c.source, c.test);
+    const summary = function (id) { const r = runs.find(function (x) { return x.summary.runId === id; }); return r ? r.summary : null; };
+    modal(function (box, close) {
+      box.appendChild(h('h2', null, isNew ? 'Add a test case' : 'Test case ' + orig.id));
+      box.appendChild(h('p', { class: 'muted small' }, 'What the case has to show, the run that proves it, and how it is judged. It is evaluated from the run\'s own analysis: an app-driven case from Azure\'s request logs of the capture, a tool-driven case from the tool\'s own measurements.'));
+      const critBox = h('div', { class: 'poc-crit' }), runsBox = h('div', { class: 'poc-runs' });
+      let showAll = false;
+      const titleIn = inp(c.title, function (x) { c.title = x; autoTitle = false; }, { maxlength: 120 });
+      const testSel = sel(R.pocTests().map(function (t) { return [t.source + ':' + t.test, (t.source === 'capture' ? 'App-driven: ' : 'Tool test: ') + t.title]; }), c.source + ':' + c.test, function (x) {
+        const p = x.split(':');
+        c.source = p[0]; c.test = p[1];
+        if (autoTitle) { c.title = R.pocTestTitle(c.source, c.test); titleIn.value = c.title; }
+        const keys = R.pocMetricsFor(c.source, c.test);
+        c.criteria = c.criteria.filter(function (k) { return keys.indexOf(k.metric) >= 0; });
+        c.runs = c.runs.filter(function (id) { const sm = summary(id); return !sm || R.pocEligible(c, sm); });
+        drawCrit(); drawRuns();
+      });
+      const drawCrit = function () {
+        PL.clear(critBox);
+        const keys = R.pocMetricsFor(c.source, c.test);
+        c.criteria.forEach(function (k, i) {
+          const def = R.POC_METRICS[k.metric];
+          critBox.appendChild(h('div', { class: 'poc-crit-row' },
+            sel(keys.map(function (m) { return [m, R.POC_METRICS[m].label]; }), k.metric, function (x) { k.metric = x; k.op = R.POC_METRICS[x].op; drawCrit(); }),
+            sel([['>=', 'at least'], ['<=', 'at most']], k.op, function (x) { k.op = x; }),
+            inp(k.value, function (x) { k.value = x; }, { type: 'number', min: 0, step: def.step, 'aria-label': def.label + ' target' }),
+            h('span', { class: 'small muted' }, def.unit),
+            btn('', { cls: 'sm ghost', icon: 'trash', title: 'Remove the criterion', onclick: function () { c.criteria.splice(i, 1); drawCrit(); } })));
+          critBox.appendChild(h('div', { class: 'hint poc-crit-hint' }, R.POC_HINT[k.metric]));
+        });
+        if (!c.criteria.length) critBox.appendChild(h('div', { class: 'small muted' }, 'No criteria: the case is reported as measured, without pass or fail.'));
+        critBox.appendChild(btn('Add a criterion', { cls: 'sm', disabled: c.criteria.length >= 8, onclick: function () { c.criteria.push(pocNewCriterion(c)); drawCrit(); } }));
+      };
+      const drawRuns = function () {
+        PL.clear(runsBox);
+        const list = pocCandidates(c, runs), known = list.map(function (x) { return x.x.runId; });
+        const other = c.runs.filter(function (id) { return known.indexOf(id) < 0; });
+        const toggle = function (id, on) { c.runs = c.runs.filter(function (y) { return y !== id; }); if (on) c.runs.push(id); };
+        other.forEach(function (id) {
+          const sm = summary(id), cb = h('input', { type: 'checkbox', checked: true });
+          cb.addEventListener('change', function () { toggle(id, cb.checked); });
+          runsBox.appendChild(h('label', { class: 'poc-run warn' }, cb, h('span', null, h('b', null, sm ? sm.name : id), h('div', { class: 'small muted' }, sm ? 'Not a run of this test: untick it' : 'No longer in the data folder: untick it'))));
+        });
+        if (!list.length) runsBox.appendChild(h('div', { class: 'small muted poc-none' }, 'No saved run proves this test yet. ' + (c.source === 'capture' ? 'Capture the application with this sub-test ticked (step 5, App-driven tests).' : c.test === 'DOWNLOAD' ? 'Run the Download test.' : 'Run it on Run a test (step 4).')));
+        (showAll ? list : list.slice(0, 12)).forEach(function (x) {
+          const cb = h('input', { type: 'checkbox', checked: c.runs.indexOf(x.x.runId) >= 0 ? true : null });
+          cb.addEventListener('change', function () { toggle(x.x.runId, cb.checked); });
+          runsBox.appendChild(h('label', { class: 'poc-run' }, cb, h('span', null, h('b', null, x.x.name), x.suggested ? [' ', tag('tagged ' + c.id, 'info')] : null,
+            h('div', { class: 'small muted' }, PL.local(x.x.startUtc) + ' \u00b7 ' + runMeasured(x.x)))));
+        });
+        if (!showAll && list.length > 12) runsBox.appendChild(btn('Show all ' + PL.int(list.length) + ' runs', { cls: 'sm ghost', onclick: function () { showAll = true; drawRuns(); } }));
+      };
+      box.appendChild(h('div', { class: 'form cols2' },
+        field('Case ID', inp(c.id, function (x) { c.id = String(x).trim(); }, { maxlength: 24, placeholder: 'TC1' }), 'Letters, digits, _ and -. Runs tagged with it are suggested.'),
+        field('Test that proves it', testSel),
+        field('Title', titleIn, null, 'full'),
+        field('Owner', inp(c.owner, function (x) { c.owner = x; }, { maxlength: 80, placeholder: 'Who runs the test' })),
+        field('Decision', sel([['', 'From the evidence'], ['passed', 'Passed (PoC team decision)'], ['failed', 'Failed (PoC team decision)'], ['waived', 'Waived'], ['na', 'Not applicable']], c.status, function (x) { c.status = x; }), 'Overrides the result of the evidence; the scorecard shows it as a decision of the PoC team.'),
+        field('Reason for the decision', inp(c.statusNote, function (x) { c.statusNote = x; }, { maxlength: 400, placeholder: 'Only for a decision that overrides the evidence' }), null, 'full')));
+      box.appendChild(h('h3', { class: 'settings-h' }, 'Acceptance criteria'));
+      box.appendChild(critBox);
+      box.appendChild(h('h3', { class: 'settings-h' }, 'Evidence: the runs that prove it'));
+      box.appendChild(runsBox);
+      box.appendChild(h('div', { class: 'form' }, field('Notes', h('textarea', { rows: 3, maxlength: 2000, oninput: function (e) { c.notes = e.target.value; } }, c.notes || ''))));
+      drawCrit();
+      drawRuns();
+      box.appendChild(h('div', { class: 'foot' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'Cancel'),
+        btn(isNew ? 'Add the test case' : 'Save', { cls: 'primary', onclick: async function () {
+          if (!POC_ID_RX.test(c.id)) throw new Error('The case ID holds letters, digits, _ and - (at most 24 characters).');
+          if (P.cases.some(function (o) { return o !== orig && String(o.id).toLowerCase() === c.id.toLowerCase(); })) throw new Error('Another test case already has the ID ' + c.id + '.');
+          c.title = String(c.title || '').trim() || R.pocTestTitle(c.source, c.test);
+          c.criteria.forEach(function (k) { const v = Number(k.value); if (k.value === '' || !isFinite(v) || v < 0) throw new Error('Enter a target of 0 or more for ' + R.POC_METRICS[k.metric].label.toLowerCase() + '.'); k.value = v; });
+          if (isNew) P.cases.push(c);
+          else P.cases[P.cases.indexOf(orig)] = c;
+          close();
+          await done();
+          toast(isNew ? 'Test case ' + c.id + ' added' : 'Test case ' + c.id + ' saved', 'ok');
+        } })));
+    });
   }
 
   // =================================================================== About
@@ -3636,6 +4416,8 @@
         ['Which permissions are needed?', ['Tests: Storage Blob Data Reader on the container, or a container SAS with read and list (', code('rl'), '). Reading Azure evidence: Monitoring Reader on the storage account for metrics, and Log Analytics Reader on the workspace for StorageBlobLogs. The tool needs no write permission anywhere. Turning request logs on is done by your Azure team with the commands on the Azure monitoring set-up page.']],
         ['Is the Azure side captured automatically?', 'Yes, when you are signed in to Azure. Before a test on Azure the tool checks that the metrics can be read and that request logs are on, and says what is missing (it does not change anything). After the test it reads the Azure Monitor metrics about 3 minutes later and the request logs 5 to 25 minutes later, while the tool is open, and attaches them to the report. Fetch buttons in the report do the same at any time.'],
         ['Can I test from several computers at the same time?', 'Yes. Start the tool on each computer, let iterations start on a UTC minute boundary, and compare the runs; Azure Monitor shows the combined load per minute. The Concurrent users test simulates two or three users from one computer.'],
+        ['Can I repeat or schedule a test?', ['Yes. On Run a test, Save this test as a plan keeps the test, its settings and the blobs it reads (never credentials); Load repeats it exactly, and Repeat runs it up to 96 times, minutes apart, as a series tagged together while the page stays open. Without the browser, ', code('Start-StoragePerformanceAnalyzer.ps1 -RunPlan "<plan>" -AcceptDisclaimer'), ' runs a saved plan from Task Scheduler or a pipeline, attaches the Azure evidence (', code('-WaitForEvidence'), '), saves the reports and exits with 0 (targets met), 1 (a target missed or a request failed) or 2 (it could not run). Run unattended next to a plan shows the exact command; the tool never creates scheduled tasks itself.']],
+        ['How do I run a proof of concept with it?', 'Open PoC scorecard (step 7): start a plan with the app-driven sub-tests, the tool-driven tests or both, give each test case its acceptance criteria, then link the runs and captures that prove it. Each case shows passed, failed or what is still open, from the same figures as the reports. Export scorecard makes one HTML file with every linked run inside, their SHA-256, the record of who ran them, the findings and a sign-off table.'],
         ['Does it work behind a proxy or with TLS inspection?', 'Yes. It uses the Windows proxy settings, or connects directly when you choose to bypass the proxy for a target. The network path check records the proxy and the certificate issuer and warns when a proxy inspects TLS, because inspection adds time to every request and often caps throughput.']
       ]],
       ['Results and accuracy', [
@@ -3646,13 +4428,16 @@
         ['Why is the first request slower?', 'It also pays for the DNS lookup, the TCP connection and the TLS handshake. Bulk and throughput tests open their connections before the measurement window, so this cost is not counted, and the network path check reports each part separately. It matters for applications that open a new connection for every request.'],
         ['What does "verified" mean in a report?', 'Integrity verified: every download was hashed with SHA-256 and matched the sha256 metadata stored on the blob. Fingerprint verified: the data inside the report has the same SHA-256 as when the run was saved, so the figures were not changed after the test.'],
         ['How many times should I repeat a test?', 'At least three iterations. The report shows the variation between them (CV): up to 10 % is stable, up to 20 % reasonably stable; above that, repeat at another time before drawing conclusions.'],
-        ['Standard or premium storage account?', 'Premium block blob accounts give lower and more consistent latency and more small operations per second, at a higher price per GB stored. Standard general-purpose v2 accounts are usually enough for bulk throughput. If small files matter, run the Latency and IOPS tests against both.']
+        ['Standard or premium storage account?', 'Premium block blob accounts give lower and more consistent latency and more small operations per second, at a higher price per GB stored. Standard general-purpose v2 accounts are usually enough for bulk throughput. If small files matter, run the Latency and IOPS tests against both.'],
+        ['Will the storage account cope with production load?', 'The readiness card of each report compares the busiest second of the test, and the busiest Azure Monitor minute of the account, with Azure\'s published scalability targets for the account\'s type and region (for a standard account, for example 20,000 or 40,000 requests per second), and the busiest blob with the 3,000 requests per second of a single block blob. Set the expected production load (for example 5 times the test) in Settings > Planning & targets: below 50% of a target is comfortable, 50 to 80% needs watching, above 80% is at risk. Premium block blob accounts have no fixed published target. The card also checks the account\'s configuration: kind, redundancy, minimum TLS, network access and shared key access.'],
+        ['How steady was the result?', 'Tests that measure for a minute or more get a Stability over time card: the throughput or request rate of each slice of the test, how much the slices vary (CV), the slowest slice, whether the rate drifted down from the first to the last third, and the share of time at or above the target. Steady paths vary little; a dropping or jumpy rate points at a shared link, throttling or a busy client.']
       ]],
       ['Security and data', [
         ['Does any data leave our network apart from the test traffic?', 'No telemetry is sent anywhere. The tool connects only to the storage account you choose; to Microsoft Entra ID, Azure Resource Manager and Log Analytics when you fetch Azure evidence with your own sign-in (read only); to time.windows.com for the clock check; and, at start-up, to your PowerShell repository when a module has to be installed. The GitHub links on this page open only when you click them.'],
         ['Where are results stored?', ['In the data folder next to the tool (', code('data'), ' by default; ', code('-DataPath'), ' keeps a separate folder per customer). Each run is a folder with run.json, its summary, the last exported report and any Azure evidence. Nothing leaves the computer except the test traffic and the calls listed above.']],
         ['Is it safe to share a report?', 'Reports never contain access keys or SAS signatures. They do contain environment details, such as the computer name, IP addresses, the storage account and the container, so review them before sharing outside your organisation. A report is one HTML file that works offline and prints to PDF.'],
-        ['Can someone else on the network open the tool?', 'No. It listens on localhost only, refuses requests with a foreign Host header, and every call needs a token that is new each time the tool starts.']
+        ['Can someone else on the network open the tool?', 'No. It listens on localhost only, refuses requests with a foreign Host header, and every call needs a token that is new each time the tool starts.'],
+        ['Is there a record of who did what?', ['Yes. Every action of the tool (tests started and finished, captures, Azure evidence read, reports and AI packs, plans, notes, tags, deletions and the names of the settings changed) is written to ', code('audit.log'), ' in the data folder with the time and the Windows user; at 5 MB the older entries move to ', code('audit.1.log'), '. It never holds tokens, keys or SAS tokens. Settings > Activity log shows it and exports it as CSV; the PoC scorecard includes the record of its evidence runs, and each AI pack the record of its run.']]
       ]]
     ];
     const group = function (g) { return h('div', { class: 'faq-group' }, h('h3', null, g[0]), g[1].map(function (x) { return h('details', { class: 'faq' }, h('summary', null, x[0]), h('div', { class: 'faq-a' }, x[1])); })); };
@@ -3705,6 +4490,7 @@
       if (acct && signedIn() && S.page !== 'setup') monitoring(acct).catch(function () { });
     });
     loadRuns().catch(function () { });
+    api('GET', '/api/poc').then(function (p) { if (S.poc === undefined) { S.poc = p && Array.isArray(p.cases) ? p : null; renderNavDone(); } }).catch(function () { });
     headerPoll();
     setInterval(headerPoll, 3000);
     setInterval(collectTick, 15000);

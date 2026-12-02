@@ -140,7 +140,7 @@
       minutes: rows('minutes'), series: rows('series'), seconds: rows('seconds'), topSeconds: rows('topSeconds'), callers: rows('callers'),
       errors: rows('errors'), uploads: rows('uploads')[0] || {}, uploadFiles: rows('uploadFiles'), sizes: rows('sizes'), slowest: rows('slowest'),
       containers: rows('containers'), connections: rows('connections'), metricRange: rows('metricRange'), busy: rows('busy'), flight: rows('flight'), blobCounts: rows('blobCounts'),
-      kindScope: rows('kindScope'), leftOut: rows('leftOut'), nearby: rows('nearby'), hasScope: !!t.kindScope, hasNearby: !!t.nearby
+      kindScope: rows('kindScope'), leftOut: rows('leftOut'), nearby: rows('nearby'), hotBlobs: rows('hotBlobs'), hasScope: !!t.kindScope, hasNearby: !!t.nearby, hasHot: !!t.hotBlobs
     };
     D.byKind = PL.groupBy(D.ops, function (o) { return o.Kind; });
     // Time per file: percentiles over the files themselves (PERCENTILE.INC, as in the tool's other reports) whenever every
@@ -671,7 +671,30 @@
       }
       return unseen();
     };
-    A.subResults = A.subTests.map(function (k) { return withPlan(subResult(k)); });
+    // The raw figures of a measured sub-test, for acceptance criteria (the PoC scorecard); a figure it did not measure is left out.
+    // p95Ms is per file for uploads (first byte to commit), per request of the sub-test's main operation otherwise.
+    const subMetrics = function (k) {
+      const kinds = SUB_KINDS[k], m = {}, basis = {}, T = { requests: 0, failed: 0 };
+      const put = function (key, v, why) { if (typeof v === 'number' && isFinite(v)) { m[key] = v; if (why) basis[key] = why; } };
+      (kinds || KINDS).forEach(function (kk) { const t = tot[kk] || {}; T.requests += t.requests || 0; T.failed += t.failed || 0; });
+      const q = k === 'UPLOAD' ? rateOf(dv, 'upload') : k === 'DOWNLOAD' ? rateOf(dv, 'download') : null;
+      if (q) put(k === 'UPLOAD' ? 'uploadMiBps' : 'downloadMiBps', q.mibps, q.docs ? 'documents of 64 KiB or more' : 'while ' + (k === 'UPLOAD' ? 'uploads' : 'downloads') + ' were running');
+      const o = kinds ? D.mainOp(kinds[0]) : null;
+      if (k === 'UPLOAD' && n(up.Files) > 0) put('p95Ms', n(up.Dur95), 'time per file, first byte to commit');
+      else if (o) put('p95Ms', n(o.E2E95), 'per request: ' + opName(o.OperationName));
+      else put('p95Ms', n(D.overview.E2E95), 'per request, every request of ' + app);
+      put('opsPerSec', n(dv.peakOpsPerSec), 'peak, by the second each request completed');
+      if (T.requests) put('errorPct', 100 * T.failed / T.requests, 'of ' + PL.int(T.requests) + ' ' + (kinds ? SUB_WHAT[k] : 'requests'));
+      put('throttled', n(dv.throttled) || 0, 'every request of ' + app + ' in the window');
+      const p = n((run.planned || {})[k]), got = loggedCount(k);
+      if (p > 0 && !isNaN(got)) put('plannedPct', 100 * got / p, PL.int(got) + ' of ' + PL.int(p) + ' planned');
+      return { values: m, basis: basis };
+    };
+    A.subResults = A.subTests.map(function (k) {
+      const r = withPlan(subResult(k));
+      if (r.seen) { const mm = subMetrics(k); r.metrics = mm.values; r.metricBasis = mm.basis; }
+      return r;
+    });
 
     // ---- recommendations
     if (!ev.settled) rec('info', 'Analyse again 15 to 20 minutes after the end of the window (the tool does it automatically while it is open), so that late log records are included.');

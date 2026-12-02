@@ -73,7 +73,7 @@ namespace BlobPerfLab
         public string customer;
         public string sweep = "";            // "" | concurrency | blockSize: one iteration per value in sweepValues
         public List<double> sweepValues = new List<double>();
-        public Dictionary<string, object> planning;   // linkMbps, migrateTB from Settings, for the report's estimates
+        public Dictionary<string, object> planning;   // linkMbps, migrateTB, loadMultiplier from Settings, for the report's estimates
         public Dictionary<string, object> targets;    // optional acceptance targets from Settings
 
         public double SweepAt(int it) { return sweep.Length > 0 && it >= 1 && it <= sweepValues.Count ? sweepValues[it - 1] : double.NaN; }
@@ -185,7 +185,7 @@ namespace BlobPerfLab
             p.clientLocation = Json.Str(d, "clientLocation", "");
             p.notes = Json.Str(d, "notes", "");
             p.customer = Json.Str(d, "customer", "");
-            p.planning = Positive(Json.Obj(Json.Get(d, "planning")), "linkMbps", "migrateTB");
+            p.planning = Positive(Json.Obj(Json.Get(d, "planning")), "linkMbps", "migrateTB", "loadMultiplier");
             p.targets = Positive(Json.Obj(Json.Get(d, "targets")), "uploadMiBps", "downloadMiBps", "latencyP95Ms", "iopsMin");
             p.sweep = p.flat ? "" : Json.Str(d, "sweep", "");
             if (p.sweep != "concurrency" && p.sweep != "blockSize") p.sweep = "";

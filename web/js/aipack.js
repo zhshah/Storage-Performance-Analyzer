@@ -572,6 +572,30 @@
     return out.join(NL + NL);
   }
 
+  // Account readiness and headroom against Azure's published targets, as text (the figures of the report's card).
+  function readinessText(bundle) {
+    const Z = safe(function () { return R.readiness ? R.readiness([bundle], {}) : null; }, null);
+    if (!Z) return '';
+    const out = ['### Account readiness and scalability headroom', '[' + (TONE[Z.lead[0]] || Z.lead[0]) + '] ' + Z.lead[1]];
+    if (Z.rows.length) {
+      out.push(table([['Measure', function (r) { return r.label + (r.sub ? ' (' + r.sub + ')' : ''); }], ['This test (busiest second)', function (r) { return r.fmt(r.own); }],
+        ['Account, every caller (busiest minute)', function (r) { return r.fmt(r.acct); }], [Z.mult !== 1 ? 'Projected (x' + PL.num(Z.mult, Z.mult % 1 ? 1 : 0) + ')' : 'Peak', function (r) { return r.fmt(r.projected); }],
+        ['Azure target', function (r) { return r.targetText; }], ['Share of target', function (r) { return r.pct >= 0 ? PL.pct(r.pct, r.pct < 10 ? 1 : 0) : '-'; }], ['Headroom', function (r) { return Z.bandText[r.band]; }]], Z.rows));
+      out.push('This test: ' + Z.how + '. Account: Azure Monitor\'s busiest minute for every caller, as an average per second (bursts inside the minute are higher). Comfortable below 50% of the target, watch from 50% to 80%, at risk above 80%.');
+    }
+    if (Z.lim) out.push('Targets: ' + Z.lim.basis + ' Source: ' + Z.lim.source + ' (Microsoft Learn, checked ' + R.LIMITS.checked + ').');
+    if (Z.checks.length) { out.push('Configuration of the account:'); out.push(bullets(Z.checks.map(function (x) { return '[' + (TONE[x.tone] || x.tone) + '] ' + x.label + ': ' + x.text; }))); }
+    return out.join(NL + NL);
+  }
+  // How steady the rate was during the test (the report's Stability over time card).
+  function stabilityText(A) {
+    const S = A && A.stab;
+    if (!S) return '';
+    return ['### Stability over time', kv([['Slices', PL.int(S.n) + ' slices of ' + S.sliceText + ' (' + S.what + ')'], ['Mean', S.fmt(S.mean)], ['Variation (CV)', PL.pct(S.cv, 0) + ' (' + (R.RATING[S.rating] || R.RATING.na).label + ')'],
+      ['Slowest slice', S.fmt(S.worst.v)], ['Fastest slice', S.fmt(S.best.v)], ['Last third against the first', (S.drift >= 0 ? '+' : '') + PL.pct(S.drift, 0) + ' (' + S.fmt(S.lastAvg) + ' against ' + S.fmt(S.firstAvg) + ')'],
+      ['Slices at or above the target', S.target > 0 ? PL.pct(S.meeting, 0) + ' (target ' + S.fmt(S.target) + ')' : 'no target set']])].join(NL + NL);
+  }
+
   function assessment(c) {
     const A = c.A;
     if (!A) return 'The tool made no automatic assessment of this test; use the data above.';
@@ -591,6 +615,10 @@
       out.push(kv([['Swept', sw.what], ['Shape of the curve', { flat: 'flat (the setting makes little difference)', rising: 'still rising at the highest setting', peak: 'peaks, then falls', knee: 'rises, then levels off' }[sw.pattern]],
         ['Best result', sw.fmt(sw.max) + ' with ' + sw.setting(sw.best)], ['Recommended setting', sw.setting(sw.knee) + ' (' + sw.fmt(sw.metric(sw.knee)) + ')'], ['Explanation', sw.insight]]));
     }
+    const stab = stabilityText(A);
+    if (stab) out.push(stab);
+    const ready = readinessText(c.bundle);
+    if (ready) out.push(ready);
     if (c.rec) return out.join(NL + NL);
     out.push('### Rating rules the tool used');
     out.push(table([['Check', function (r) { return r[0]; }], ['Rule', function (r) { return r[1]; }]], R.RULES));
@@ -856,7 +884,7 @@
     L.push('');
     L.push('PRIVACY');
     L.push('- The pack contains no access keys, SAS tokens, passwords or sign-in tokens.');
-    L.push('- It does contain: the computer name and the Windows user name (in data/run.json and the report), IP addresses and network adapter names, proxy settings,');
+    L.push('- It does contain: the computer name and the Windows user name (in data/run.json, data/csv/activity-log.csv and the report), IP addresses and network adapter names, proxy settings,');
     L.push('  the storage account, container and blob names, Azure subscription and resource IDs, and the tester\'s notes. Request logs, when attached, also hold caller IP addresses and user agents.');
     L.push('- Share it only with people and AI services that your organisation approves for this information, for example Microsoft 365 Copilot with');
     L.push('  enterprise data protection. Remove or edit files you do not want to share; manifest.json lists the size and SHA-256 of every file as created.');
@@ -892,7 +920,8 @@
     ['blobCounts', 'activity-distinct-blobs.csv', 'Distinct blobs per kind: Download = documents read with at least one successful read of 64 KiB or more, Delete = blobs deleted. The report compares them with the numbers the testers planned.'],
     ['kindScope', 'activity-window-by-reason.csv', 'Every request Azure Storage logged on the account in the window, by kind and Reason: Counted = matched the filter (the application), Tool = this tool\'s own, Azure = Azure\'s own services, Filter = another caller the filter leaves out. A sub-test without Counted requests of its kind was not carried out in the window, or its requests were left out.'],
     ['leftOut', 'activity-left-out-callers.csv', 'The callers the filter left out in the window (not this tool, not Azure\'s own services): IP, authentication, user agent, requests, last request and kinds.'],
-    ['nearby', 'activity-around-window.csv', 'Requests the filter counts (not this tool, not Azure\'s own services) in the hour before (Side = Before) and after (Side = After) the window, by kind, with the first and last time and an example caller: a test that ran before Start or after Stop shows here.']
+    ['nearby', 'activity-around-window.csv', 'Requests the filter counts (not this tool, not Azure\'s own services) in the hour before (Side = Before) and after (Side = After) the window, by kind, with the first and last time and an example caller: a test that ran before Start or after Stop shows here.'],
+    ['hotBlobs', 'activity-busiest-blobs.csv', 'The five blobs with the most requests in a single second (Peak), with their requests in the window and the number of seconds they were used. Azure\'s target for a single block blob is up to 3,000 requests per second.']
   ];
   DICT['activity-operations.csv'] = [['Kind', 'Upload (Put Blob, Put Block, Put Block List, Append Block, Put Page, copies), Download (Get Blob, Query Blob Contents), Delete (StorageDelete category), Change (other writes such as metadata, tier or lease), Lookup (listing and properties)'],
     ['E2E50, E2E95, E2E99, E2EAvg, E2EMax', 'DurationMs: the end-to-end time of each request at the storage front end, from its first to its last byte, including the transfer to or from the caller'],
@@ -907,6 +936,7 @@
   DICT['activity-evidence.csv'] = [['operation', 'ApiName in Azure Monitor, OperationName in the logs'], ['azure_monitor_transactions', 'Transactions Azure Monitor counted on the account in the minutes of the window (every caller)'],
     ['log_records', 'StorageBlobLogs records of every caller in the same minutes'], ['difference', 'Transactions minus records: above zero = requests Azure counted but did not log in this workspace']];
   DICT['markers.csv'] = [['utc', 'When the operator added the marker (UTC, corrected with the measured clock offset)'], ['label, text', 'What it marks']];
+  DICT['activity-busiest-blobs.csv'] = [['ObjectKey', '/account/container/blob (a container path for listings)'], ['Peak', 'Most requests for the blob in one second'], ['Requests', 'Requests for the blob in the window'], ['Seconds', 'Seconds in which the blob had at least one request']];
 
   function nv(v) { const x = Number(v); return v === null || v === undefined || v === '' || isNaN(x) ? NaN : x; }
   // Log Analytics returns NaN for averages and percentiles over no rows: an empty cell says the same without a fake value.
@@ -1088,6 +1118,8 @@
       out.push('### Scorecard');
       out.push(table([['Check', function (x) { return x.label; }], ['Result', function (x) { return x.value; }], ['Detail', function (x) { return x.sub; }],
         ['Rating', function (x) { return x.chip ? x.chip.text : (R.RATING[x.rating] || R.RATING.na).label; }], ['Reason', function (x) { return x.why; }]], A.cards));
+    const ready = readinessText(c.bundle);
+    if (ready) out.push(ready);
     }
     if (A.points.length) { out.push('### What this means'); out.push(bullets(A.points.map(function (x) { return '[' + (TONE[x[0]] || x[0]) + '] ' + x[1]; }))); }
     if (A.recs.length) { out.push('### The tool\'s recommendations'); out.push(bullets(A.recs.map(function (x) { return '[' + (TONE[x[0]] || x[0]) + '] ' + x[1]; }))); }
@@ -1282,7 +1314,7 @@
     L.push('PRIVACY');
     L.push('- The pack contains no access keys, SAS tokens, passwords or sign-in tokens.');
     L.push('- It does contain: the storage account, container and blob names, caller IP addresses, identities (object IDs, application IDs, user principal names) and user agents');
-    L.push('  from the request logs, Azure subscription, resource and workspace IDs, the computer name of the tester, and the tester\'s notes.');
+    L.push('  from the request logs, Azure subscription, resource and workspace IDs, the computer and Windows user name of the tester, and the tester\'s notes.');
     L.push('- Share it only with people and AI services that your organisation approves for this information, for example Microsoft 365 Copilot with');
     L.push('  enterprise data protection. Remove or edit files you do not want to share; manifest.json lists the size and SHA-256 of every file as created.');
     L.push('');
@@ -1296,7 +1328,7 @@
     const run = bundle.run;
     const A = safe(function () { return R.captureAssess(bundle); }, null);
     const c = { run: run, bundle: bundle, d: safe(function () { return R.captureDerive(bundle); }, { isFs: false }), A: A, D: A ? A.D : null, rec: false, cap: true, opts: opts || {} };
-    c.csv = safe(function () { return capCsvFiles(c); }, []);
+    c.csv = safe(function () { return capCsvFiles(c); }, []).concat(auditFile(c.opts));
     return [
       { path: 'README.txt', text: capReadmeDoc(c), about: 'Start here: what the pack is and how to use it with GitHub Copilot or Microsoft 365 Copilot.' },
       { path: 'AI-ANALYSIS-PROMPT.txt', text: capPromptDoc(c), about: 'A ready-made prompt for an expert analysis of this application test: paste it into the AI chat.' },
@@ -1305,6 +1337,17 @@
   }
 
   // ---------------------------------------------------------------- entry point
+  // The tool's activity log entries of this run (opts.audit, from audit.log), oldest first.
+  function auditFile(opts) {
+    const list = ((opts && opts.audit) || []).slice().sort(function (a, b) { return String(a.utc).localeCompare(String(b.utc)); });
+    if (!list.length) return [];
+    return [{ path: 'data/csv/activity-log.csv', text: csvText(list, [col('utc', function (e) { return e.utc; }), col('action', function (e) { return e.action; }), col('detail', function (e) { return e.detail; }),
+      col('user', function (e) { return e.user; }), col('machine', function (e) { return e.machine; }), col('tool_version', function (e) { return e.version; })]),
+      about: 'The tool\'s activity log entries for this run (from audit.log in its data folder): when it was started, finished or analysed, when its Azure evidence was read, notes, tags and exports, with the Windows user. ' + plural(list.length, 'row') + '.' }];
+  }
+  DICT['activity-log.csv'] = [['utc', 'When the tool did it (UTC)'], ['action', 'run.start, run.end, capture.create, evidence.request (Azure evidence read), notes.save, tags.bulk, report.build, aipack.build...'],
+    ['detail', 'What exactly: the test, the result and exit code, the evidence kind, the tags (never secrets)'], ['user, machine', 'Windows user and computer that ran the tool'], ['tool_version', 'Version of the tool']];
+
   // Returns the text files of the pack: [{ path, text, about }].
   X.build = function (bundle, opts) {
     const run = bundle.run;
@@ -1314,7 +1357,7 @@
     if (rec) d.windows = [{ iter: 1, t0: 0, t1: run.durationMs, startUtc: run.startUtc, endUtc: run.endUtc }];
     const A = rec ? safe(function () { return R.recorderAssess(bundle); }, null) : safe(function () { return R.assess(bundle, d); }, null);
     const c = { run: run, bundle: bundle, d: d, A: A, rec: rec, opts: opts || {} };
-    c.csv = safe(function () { return csvFiles(c); }, []);
+    c.csv = safe(function () { return csvFiles(c); }, []).concat(auditFile(c.opts));
     const files = [
       { path: 'README.txt', text: readmeDoc(c), about: 'Start here: what the pack is and how to use it with GitHub Copilot or Microsoft 365 Copilot.' },
       { path: 'AI-ANALYSIS-PROMPT.txt', text: promptDoc(c), about: 'A ready-made prompt for an expert analysis of this test: paste it into the AI chat.' },

@@ -42,11 +42,41 @@
 .PARAMETER SkipPrerequisites
     Do not check or install the components the tool uses.
 
+.PARAMETER RunPlan
+    Unattended: run a saved plan (its name, or the path of a plan file) without the web server, save its report and
+    exit. The target is connected with this computer's Azure sign-in (az login or Connect-AzAccount), or with a SAS
+    token in the environment variable PERFLAB_SAS (read once, never saved). The acceptance targets in Settings at the
+    time of the run apply. Exit code 0 = every run completed and met its acceptance targets (or none are set), 1 = a
+    target was missed, a transfer or request failed, or a file failed its integrity check, 2 = a run could not start or
+    did not complete.
+
+.PARAMETER Repeat
+    With -RunPlan: how many times to run the plan (1-96). The runs of a series are tagged together.
+
+.PARAMETER IntervalMinutes
+    With -Repeat: minutes from the start of one run to the start of the next (1-1440, default 15).
+
+.PARAMETER ReportFolder
+    Unattended: also save a copy of each report in this folder (created when missing). Reports are always saved in
+    the run folders too.
+
+.PARAMETER WaitForEvidence
+    Unattended Azure runs: wait up to this many minutes after the last run for Azure Monitor metrics and request logs,
+    and attach them before the reports are made (0-120, default 0 = do not wait).
+
+.PARAMETER AnalyseCapture
+    Unattended: analyse what the application did in a past window, "<start>,<end>" in UTC (for example
+    "2026-12-01T13:45:00Z,2026-12-01T14:15:00Z"), with the account, workspace and filter saved in Settings, save the
+    report and exit: 0 = analysed, 1 = no request of the application in the window, 2 = error.
+
 .EXAMPLE
     .\Start-StoragePerformanceAnalyzer.cmd
 
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.ps1 -Port 9000 -DataPath D:\StorageAnalyzer
+
+.EXAMPLE
+    powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.ps1 -RunPlan "Nightly throughput" -Repeat 4 -IntervalMinutes 15 -ReportFolder D:\Reports -AcceptDisclaimer
 #>
 [CmdletBinding()]
 param(
@@ -55,7 +85,16 @@ param(
     [string]$DataPath,
     [switch]$NoBrowser,
     [switch]$AcceptDisclaimer,
-    [switch]$SkipPrerequisites
+    [switch]$SkipPrerequisites,
+    [string]$RunPlan,
+    [ValidateRange(1, 96)]
+    [int]$Repeat = 1,
+    [ValidateRange(1, 1440)]
+    [int]$IntervalMinutes = 15,
+    [string]$ReportFolder,
+    [ValidateRange(0, 120)]
+    [int]$WaitForEvidence = 0,
+    [string]$AnalyseCapture
 )
 
 # Windows PowerShell 5.1 started from PowerShell 7 (for example with Start-Process) inherits PowerShell 7's module
@@ -77,7 +116,7 @@ $WebRoot = Join-Path $AppRoot 'web'
 $EngineDir = Join-Path $AppRoot 'src\engine'
 if (-not $DataPath) { $DataPath = Join-Path $AppRoot 'data' }
 $DataPath = [System.IO.Path]::GetFullPath($DataPath)
-$HostVersion = '1.3.0'
+$HostVersion = '1.4.0'
 $ProductName = 'Azure Storage Performance Analyzer'
 
 function Write-Banner([string]$Text, [ConsoleColor]$Color = 'Cyan') { Write-Host $Text -ForegroundColor $Color }
@@ -723,6 +762,7 @@ function Invoke-Route($Context) {
             if (-not $tenant -and $script:AzStatusCache -and ([string]$script:AzStatusCache.value.tenantId) -match '^[0-9a-fA-F-]{36}$') { $tenant = [string]$script:AzStatusCache.value.tenantId }
             $loginArgs = '/c az login' + $(if ($tenant) { " --tenant $tenant" } else { '' }) + ' & pause'
             Start-Process -FilePath 'cmd.exe' -ArgumentList $loginArgs | Out-Null
+            $engine.Audit('azure.signin', '', 'Azure CLI sign-in window opened' + $(if ($tenant) { " for tenant $tenant" } else { '' }))
             $script:AzStatusCache = $null
             $script:TokenCache = @{}
             Send-Json $Context 200 '{"started":true}'; return
@@ -791,13 +831,353 @@ function Invoke-Route($Context) {
     Send-Bytes $Context $r.Status $r.ContentType ($Utf8.GetBytes($r.Body)) $headers
 }
 
+# ---------------------------------------------------------------- unattended runs (-RunPlan, -AnalyseCapture)
+# The same engine without the web server, called in-process. Progress goes to the console; the exit code tells a
+# scheduler or a pipeline the result.
+$script:HeadlessAccount = $null
+function Write-Step([string]$Text, [ConsoleColor]$Color = 'Gray') {
+    Write-Host ('  ' + [DateTime]::Now.ToString('HH:mm:ss') + '  ' + $Text) -ForegroundColor $Color
+}
+
+function Invoke-Engine([string]$Method, [string]$Path, [string]$Body, [hashtable]$Extras, [string]$Query = '') {
+    $r = $engine.Dispatch($Method, $Path, $Query, $Body, $Extras)
+    $obj = $null
+    if ($r.Body) { try { $obj = $r.Body | ConvertFrom-Json } catch { $obj = $null } }
+    if ($r.Status -ge 400) {
+        $msg = if ($obj -and $obj.PSObject.Properties['error']) { [string]$obj.error } else { [string]$r.Body }
+        throw $msg
+    }
+    return $obj
+}
+
+function Wait-EngineJob([string]$JobId, [int]$TimeoutSec = 900) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $j = Invoke-Engine 'GET' "/api/jobs/$JobId" '' $null
+        if ($j.status -eq 'done') { return $j.result }
+        if ($j.status -eq 'failed') { throw [string]$j.error }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "The job $JobId did not finish within $TimeoutSec seconds."
+}
+
+function ConvertTo-EngineJson($Value) {
+    # Built with the engine's own serializer: no depth limit, the same JSON the browser would send.
+    $o = [BlobPerfLab.Json]::Parse(($Value | ConvertTo-Json -Depth 12 -Compress))
+    return [BlobPerfLab.Json]::Serialize($o)
+}
+
+# A saved plan's name, or the path of a plan file (as saved in data\plans, or a bare plan).
+function Get-HeadlessPlan([string]$Ref) {
+    if ($Ref -match '[\\/]' -or $Ref -match '\.json$') {
+        if (-not (Test-Path -LiteralPath $Ref -PathType Leaf)) { throw "Plan file not found: $Ref" }
+        $text = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $Ref).ProviderPath, $Utf8)
+    }
+    else {
+        $slug = [BlobPerfLab.Engine]::PlanSlug($Ref)
+        $r = $engine.Dispatch('GET', "/api/plans/$slug", '', '', $null)
+        if ($r.Status -ge 400) { throw ("No saved plan named '$Ref' in $DataPath\plans. Save it on the Run page first, or give the path of a plan file.") }
+        $text = $r.Body
+    }
+    $doc = $null
+    try { $doc = [BlobPerfLab.Json]::Obj([BlobPerfLab.Json]::Parse($text)) } catch { }
+    if ($null -eq $doc) { throw "The plan is not valid JSON: $Ref" }
+    $plan = [BlobPerfLab.Json]::Obj([BlobPerfLab.Json]::Get($doc, 'plan'))
+    if ($null -eq $plan) { $plan = $doc }
+    $name = [BlobPerfLab.Json]::Str($doc, 'name', [BlobPerfLab.Json]::Str($plan, 'name', 'Saved plan'))
+    return @{ Plan = $plan; Name = $name; Source = [BlobPerfLab.Json]::Obj([BlobPerfLab.Json]::Get($doc, 'source')) }
+}
+
+function Get-SettingValue($Settings, [string]$Name) {
+    if ($Settings -and $Settings.PSObject.Properties[$Name] -and $null -ne $Settings.$Name) { return $Settings.$Name }
+    return $null
+}
+
+# Acceptance targets and planning figures from Settings, as every test started from the page carries them: positive
+# numbers only, and a part left out when it has none.
+function Get-PlanExtras {
+    $s = Get-Settings
+    $num = { param($n) $v = 0.0; if ([double]::TryParse([string](Get-SettingValue $s $n), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v) -and $v -gt 0 -and $v -lt 1e12) { $v } else { 0 } }
+    $x = @{}
+    $t = @{}
+    foreach ($p in @(@('uploadMiBps', 'targetUploadMiBps'), @('downloadMiBps', 'targetDownloadMiBps'), @('latencyP95Ms', 'targetLatencyP95Ms'), @('iopsMin', 'targetIops'))) { $v = & $num $p[1]; if ($v -gt 0) { $t[$p[0]] = $v } }
+    if ($t.Count) { $x.targets = $t }
+    $pl = @{}
+    foreach ($k in @('linkMbps', 'migrateTB', 'loadMultiplier')) { $v = & $num $k; if ($v -gt 0) { $pl[$k] = $v } }
+    if ($pl.Count) { $x.planning = $pl }
+    return $x
+}
+
+# The target the plan reads: the one it was saved with, else the one in Settings. Azure: this user's sign-in, or a SAS
+# token from PERFLAB_SAS.
+function Connect-HeadlessTarget($Info) {
+    $s = Get-Settings
+    $kind = [BlobPerfLab.Json]::Str($Info.Plan, 'target', 'azure')
+    $src = $Info.Source
+    if ($kind -eq 'fs') {
+        $path = if ($src) { [BlobPerfLab.Json]::Str($src, 'fsPath', $null) } else { $null }
+        if (-not $path) { $path = [string](Get-SettingValue $s 'fsPath') }
+        if (-not $path) { throw 'The plan reads on-premises files, but no folder is known: save the plan again on the Run page while that folder is connected.' }
+        $label = [string](Get-SettingValue $s 'fsLabel')
+        $null = Invoke-Engine 'POST' '/api/targets/fs' (ConvertTo-EngineJson @{ fsPath = $path; label = $(if ($label) { $label } else { 'On-premises storage' }) }) $null
+        return "on-premises folder $path"
+    }
+    $acct = if ($src) { [BlobPerfLab.Json]::Str($src, 'accountName', $null) } else { $null }
+    $cont = if ($src) { [BlobPerfLab.Json]::Str($src, 'container', $null) } else { $null }
+    if (-not $acct) { $acct = [string](Get-SettingValue $s 'account') }
+    if (-not $cont) { $cont = [string](Get-SettingValue $s 'container') }
+    if (-not $acct -or -not $cont) { throw 'The plan does not say which storage account and container it reads: save it again on the Run page while that target is connected.' }
+    $label = [string](Get-SettingValue $s 'targetLabel')
+    $body = @{ accountName = $acct; container = $cont; label = $(if ($label) { $label } else { 'Azure Blob Storage' }) }
+    $extras = @{}
+    if ($env:PERFLAB_SAS) { $body.authMode = 'sas'; $body.sasToken = [string]$env:PERFLAB_SAS }
+    else {
+        $tok = Get-AzToken 'https://storage.azure.com/'
+        if (-not $tok) {
+            $why = if ($script:LastTokenError) { ' (' + $script:LastTokenError.message + ')' } else { '' }
+            throw "No Microsoft Entra ID sign-in for Azure Storage$why. Sign in as this user with 'az login' (or Connect-AzAccount), or set the environment variable PERFLAB_SAS to a SAS token."
+        }
+        $body.authMode = 'bearer'
+        $extras.storageToken = $tok.Token
+        $extras.storageTokenExpiresUtc = $tok.ExpiresUtc.ToString('o')
+    }
+    $null = Invoke-Engine 'POST' '/api/targets/azure' (ConvertTo-EngineJson $body) $extras
+    $script:HeadlessAccount = $acct
+    return "$acct/$cont ($($body.authMode))"
+}
+
+function Read-RunSummary([string]$RunId) {
+    $p = Join-Path (Join-Path $DataPath 'runs') (Join-Path $RunId 'summary.json')
+    if (-not (Test-Path -LiteralPath $p)) { return $null }
+    return ([System.IO.File]::ReadAllText($p, $Utf8) | ConvertFrom-Json)
+}
+
+function Invoke-HeadlessRun($Info, [int]$Index, [int]$Count) {
+    $plan = [BlobPerfLab.Json]::Obj([BlobPerfLab.Json]::Parse([BlobPerfLab.Json]::Serialize($Info.Plan)))
+    if ($Count -gt 1) { $plan['name'] = [BlobPerfLab.Json]::Str($plan, 'name', $Info.Name) + " - run $Index of $Count" }
+    # The targets in Settings now, as for a test started on the page.
+    $px = Get-PlanExtras
+    foreach ($k in @('targets', 'planning')) {
+        if ($px.ContainsKey($k)) { $plan[$k] = [BlobPerfLab.Json]::Parse(($px[$k] | ConvertTo-Json -Compress)) }
+        elseif ($plan.ContainsKey($k)) { [void]$plan.Remove($k) }
+    }
+    # The storage account's resource ID and the workspace from Settings, so the run records where its Azure evidence is.
+    if ($script:HeadlessAccount -and [BlobPerfLab.Json]::Str($plan, 'target', 'azure') -eq 'azure') {
+        $s = Get-Settings
+        $sub = Get-SubscriptionSetting
+        $rg = ([string](Get-SettingValue $s 'resourceGroup')).Trim()
+        $plan['azureResourceId'] = $(if ($sub -and $rg) { "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Storage/storageAccounts/$($script:HeadlessAccount)" } else { '' })
+        $plan['workspaceId'] = ([string](Get-SettingValue $s 'workspaceCustomerId')).Trim()
+    }
+    $extras = @{ envJson = (Get-RunEnvironmentJson -BlobHost ($engine.AzureHost())) }
+    $start = Invoke-Engine 'POST' '/api/run/start' ([BlobPerfLab.Json]::Serialize($plan)) $extras
+    $runId = [string]$start.runId
+    Write-Step "Run $Index of $Count started: $runId" Cyan
+    $next = 0
+    $lastToken = [DateTime]::UtcNow
+    while ($true) {
+        Start-Sleep -Milliseconds 1000
+        $st = Invoke-Engine 'GET' '/api/run/status' '' $null "files=999999999&samples=999999999&log=$next"
+        foreach ($l in @($st.log)) { if ($l -and $l.msg) { Write-Step ('  ' + [string]$l.msg) $(if ($l.level -eq 'error') { 'Red' } elseif ($l.level -eq 'warn') { 'Yellow' } else { 'DarkGray' }) } }
+        if ($null -ne $st.nextLog) { $next = [int]$st.nextLog }
+        if ($st.finished) { break }
+        if (([DateTime]::UtcNow - $lastToken).TotalSeconds -ge 60) {
+            $lastToken = [DateTime]::UtcNow
+            if ($engine.NeedsStorageToken()) { $tok = Get-AzToken 'https://storage.azure.com/' -Force; if ($tok) { $engine.UpdateStorageToken($tok.Token, $tok.ExpiresUtc) } }
+        }
+    }
+    return $runId
+}
+
+# Azure Monitor metrics (published a few minutes after each minute) and the run's request logs (2 to 15 minutes), attached
+# to every run before its report is made. Waits at most -WaitForEvidence minutes after the last run.
+function Add-HeadlessEvidence([string[]]$RunIds, [int]$Minutes) {
+    $s = Get-Settings
+    $ws = [string](Get-SettingValue $s 'workspaceCustomerId')
+    $state = @{}
+    foreach ($id in $RunIds) {
+        $sum = Read-RunSummary $id
+        if (-not $sum -or -not $sum.target -or $sum.target.kind -ne 'azure') { continue }
+        $rid = if ($sum.azure -and $sum.azure.PSObject.Properties['resourceId']) { [string]$sum.azure.resourceId } else { '' }
+        $w = if ($sum.azure -and $sum.azure.PSObject.Properties['workspaceId'] -and $sum.azure.workspaceId) { [string]$sum.azure.workspaceId } else { $ws }
+        $state[$id] = @{ Rid = $rid; Ws = $w; Account = [string]$sum.target.accountName; Requests = [long]$sum.requests; Metrics = -not $rid; Logs = -not $w }
+        if (-not $rid) { Write-Step "  $($id): no storage account resource ID (subscription and resource group in Settings), so no Azure Monitor metrics." Yellow }
+        if (-not $w) { Write-Step "  $($id): no Log Analytics workspace in Settings, so no request logs." Yellow }
+    }
+    if (-not $state.Count) { return }
+    $end = [DateTime]::UtcNow
+    $deadline = $end.AddMinutes($Minutes)
+    Write-Step "Waiting up to $Minutes minute(s) for the Azure evidence of $($state.Count) run(s)..." Cyan
+    while ($true) {
+        $now = [DateTime]::UtcNow
+        $last = $now -ge $deadline
+        foreach ($id in @($state.Keys)) {
+            $x = $state[$id]
+            if (-not $x.Logs -and (($now - $end).TotalMinutes -ge 2 -or $last)) {
+                try {
+                    $tok = Get-AzToken 'https://api.loganalytics.io'
+                    if ($tok) {
+                        $j = Invoke-Engine 'POST' "/api/runs/$id/azure-logs" (ConvertTo-EngineJson @{ workspaceId = $x.Ws; accountName = $x.Account }) @{ laToken = $tok.Token }
+                        $res = Wait-EngineJob ([string]$j.jobId)
+                        $rows = [long]$res.rows
+                        if ($rows -ge $x.Requests -or $last) { $x.Logs = $true; Write-Step "  $($id): request logs attached ($rows rows)." Green }
+                    }
+                }
+                catch { Write-Step "  $($id): request logs not read yet: $($_.Exception.Message)" Yellow }
+            }
+            if (-not $x.Metrics -and (($now - $end).TotalMinutes -ge 5 -or $last)) {
+                try {
+                    $tok = Get-AzToken 'https://management.azure.com/'
+                    if ($tok) {
+                        $j = Invoke-Engine 'POST' "/api/runs/$id/azure-metrics" (ConvertTo-EngineJson @{ resourceId = $x.Rid }) @{ armToken = $tok.Token }
+                        $res = Wait-EngineJob ([string]$j.jobId)
+                        $x.Metrics = $true
+                        Write-Step "  $($id): Azure Monitor metrics attached ($($res.ok) of $($res.queries) queries)." Green
+                    }
+                }
+                catch { Write-Step "  $($id): metrics not read yet: $($_.Exception.Message)" Yellow }
+            }
+        }
+        if ($last -or -not @($state.Values | Where-Object { -not ($_.Logs -and $_.Metrics) }).Count) { break }
+        Start-Sleep -Seconds 60
+    }
+}
+
+function Save-HeadlessReport([string]$RunId) {
+    $r = $engine.Dispatch('GET', "/api/runs/$RunId/report", '', '', $null)
+    if ($r.Status -ge 400) { Write-Step "  $($RunId): the report could not be made." Yellow; return }
+    $where = Join-Path (Join-Path (Join-Path $DataPath 'runs') $RunId) 'report.html'
+    if ($ReportFolder) {
+        New-Item -ItemType Directory -Force -Path $ReportFolder | Out-Null
+        $where = Join-Path $ReportFolder ("Azure-Storage-Performance-Report-$RunId.html")
+        [System.IO.File]::WriteAllText($where, $r.Body, $Utf8)
+    }
+    Write-Step "  Report: $where" Green
+}
+
+function Invoke-HeadlessPlan {
+    $info = Get-HeadlessPlan $RunPlan
+    Write-Step "Plan: $($info.Name)" White
+    Write-Step ("Target: " + (Connect-HeadlessTarget $info)) White
+    $ids = New-Object System.Collections.Generic.List[string]
+    $code = 0
+    for ($i = 1; $i -le $Repeat; $i++) {
+        $began = [DateTime]::UtcNow
+        try { $ids.Add((Invoke-HeadlessRun $info $i $Repeat)) }
+        catch { Write-Step "Run $i of $Repeat could not start: $($_.Exception.Message)" Red; $code = 2; break }
+        if ($i -lt $Repeat) {
+            $nextAt = $began.AddMinutes($IntervalMinutes)
+            if ($nextAt -gt [DateTime]::UtcNow) {
+                Write-Step ('Next run at ' + $nextAt.ToLocalTime().ToString('HH:mm:ss')) DarkGray
+                while ([DateTime]::UtcNow -lt $nextAt) { Start-Sleep -Seconds ([Math]::Max(1, [Math]::Min(30, [int][Math]::Ceiling(($nextAt - [DateTime]::UtcNow).TotalSeconds)))) }
+            }
+        }
+    }
+    if ($ids.Count -gt 1) {
+        $tag = 'series-' + [DateTime]::Now.ToString('yyyyMMdd-HHmm')
+        try { $null = Invoke-Engine 'POST' '/api/tags' (ConvertTo-EngineJson @{ ids = @($ids); add = $tag }) $null; Write-Step "Runs tagged $tag." DarkGray } catch { Write-Step "The runs could not be tagged: $($_.Exception.Message)" Yellow }
+    }
+    if ($WaitForEvidence -gt 0 -and $ids.Count) { Add-HeadlessEvidence @($ids) $WaitForEvidence }
+    Write-Host ''
+    foreach ($id in $ids) {
+        $sum = Read-RunSummary $id
+        $v = if ($sum) { $sum.verdict } else { $null }
+        $rc = if ($v) { [int]$v.exitCode } else { 2 }
+        $text = if (-not $sum) { 'no result saved' } elseif ($v) {
+            switch ([string]$v.result) {
+                'targets-met' { 'completed, every target met' }
+                'completed' { 'completed (no acceptance targets set)' }
+                'below-target' { 'completed, below a target' }
+                'integrity' { "completed, but $($v.integrityMismatch) file(s) failed the integrity check" }
+                'failures' { if ([long]$v.filesFailed -gt 0) { "completed with $($v.filesFailed) failed transfer(s)" } else { "completed with $($v.requestsFailed) failed request(s)" } }
+                default { "did not complete ($($sum.status))" }
+            }
+        } else { [string]$sum.status }
+        Write-Step ("{0}: {1}" -f $id, $text) $(if ($rc -eq 0) { 'Green' } elseif ($rc -eq 1) { 'Yellow' } else { 'Red' })
+        if ($v) { foreach ($c in @($v.checks)) { if ($c) { Write-Step ("    {0}: {1} against {2} {3}" -f $c.name, [Math]::Round([double]$c.actual, 2), $(if ($c.atLeast) { 'at least' } else { 'at most' }), [Math]::Round([double]$c.target, 2)) $(if ($c.met) { 'DarkGray' } else { 'Yellow' }) } } }
+        if ($v -and $v.PSObject.Properties['topError'] -and $v.topError) { Write-Step ('    Most frequent error: ' + $v.topError) Yellow }
+        if ($sum -and $sum.PSObject.Properties['error'] -and $sum.error) { Write-Step ('    ' + $sum.error) Red }
+        Save-HeadlessReport $id
+        if ($rc -gt $code) { $code = $rc }
+    }
+    return $code
+}
+
+function Invoke-HeadlessCapture {
+    $parts = @($AnalyseCapture -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($parts.Count -ne 2) { throw '-AnalyseCapture takes "<start>,<end>" in UTC, for example "2026-12-01T13:45:00Z,2026-12-01T14:15:00Z".' }
+    $styles = [System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal
+    $from = [DateTime]::Parse($parts[0], [System.Globalization.CultureInfo]::InvariantCulture, $styles)
+    $to = [DateTime]::Parse($parts[1], [System.Globalization.CultureInfo]::InvariantCulture, $styles)
+    $s = Get-Settings
+    $acct = [string](Get-SettingValue $s 'account')
+    $ws = [string](Get-SettingValue $s 'workspaceCustomerId')
+    if (-not $acct -or -not $ws) { throw 'Settings has no storage account or Log Analytics workspace: run the Azure monitoring set-up in the browser once.' }
+    $sub = Get-SubscriptionSetting
+    $rg = [string](Get-SettingValue $s 'resourceGroup')
+    $rid = if ($sub -and $rg) { "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Storage/storageAccounts/$acct" } else { '' }
+    $planX = Get-PlanExtras
+    $filter = Get-SettingValue $s 'capFilter'
+    $app = [string](Get-SettingValue $s 'appName')
+    $body = @{
+        name = ('Unattended analysis ' + $from.ToString('yyyy-MM-dd HH:mm') + ' to ' + $to.ToString('HH:mm') + ' UTC'); testCase = 'MIX'
+        subTests = @('UPLOAD', 'DOWNLOAD', 'CONCUR', 'IOPS', 'LAT', 'META', 'DEL'); accountName = $acct; resourceId = $rid; workspaceId = $ws
+        filter = $(if ($filter) { $filter } else { @{} }); customer = [string](Get-SettingValue $s 'customer'); application = $app; plan = $planX
+        fromUtc = $from.ToString('o'); toUtc = $to.ToString('o'); operator = [string](Get-SettingValue $s 'operator'); notes = 'Created unattended with -AnalyseCapture.'
+    }
+    $cap = Invoke-Engine 'POST' '/api/capture/create' (ConvertTo-EngineJson $body) @{ envJson = (Get-RunEnvironmentJson -BlobHost $null) }
+    $id = [string]$cap.runId
+    Write-Step "Capture of $acct saved: $id ($($from.ToString('u')) to $($to.ToString('u')))" Cyan
+    $la = Get-AzToken 'https://api.loganalytics.io'
+    if (-not $la) { throw "No Microsoft Entra ID sign-in for Log Analytics: sign in with 'az login' (or Connect-AzAccount) as this user." }
+    $j = Invoke-Engine 'POST' "/api/runs/$id/azure-activity" (ConvertTo-EngineJson @{ workspaceId = $ws }) @{ laToken = $la.Token }
+    $res = Wait-EngineJob ([string]$j.jobId) 1200
+    Write-Step ("Request logs analysed: {0} request(s) of the application{1}" -f $res.requests, $(if ($res.settled) { '' } else { ' (logs may still be arriving: the window ended less than 20 minutes ago)' })) $(if ($res.requests) { 'Green' } else { 'Yellow' })
+    try { $j2 = Invoke-Engine 'POST' "/api/runs/$id/azure-logs" (ConvertTo-EngineJson @{ workspaceId = $ws }) @{ laToken = $la.Token }; $null = Wait-EngineJob ([string]$j2.jobId) 1200 } catch { Write-Step "  The request rows were not attached: $($_.Exception.Message)" Yellow }
+    if ($rid) {
+        $arm = Get-AzToken 'https://management.azure.com/'
+        if ($arm) { try { $j3 = Invoke-Engine 'POST' "/api/runs/$id/azure-metrics" (ConvertTo-EngineJson @{ resourceId = $rid }) @{ armToken = $arm.Token }; $null = Wait-EngineJob ([string]$j3.jobId) } catch { Write-Step "  Azure Monitor metrics were not attached: $($_.Exception.Message)" Yellow } }
+    }
+    Save-HeadlessReport $id
+    if ($res.tableMissing) { Write-Step 'The workspace has no StorageBlobLogs table: no request logs have arrived there.' Red; return 2 }
+    return $(if ([long]$res.requests -gt 0) { 0 } else { 1 })
+}
+
+function Invoke-Headless {
+    $what = if ($RunPlan) { "RunPlan '$RunPlan', $Repeat run(s) every $IntervalMinutes min, evidence wait $WaitForEvidence min" + $(if ($ReportFolder) { ', report folder set' } else { '' }) } else { "AnalyseCapture $AnalyseCapture" }
+    $engine.Audit('headless.start', '', "Unattended: $what" + $(if ($env:PERFLAB_SAS) { ' (SAS token from PERFLAB_SAS)' } else { '' }))
+    try {
+        if ($RunPlan -and $AnalyseCapture) { throw 'Use -RunPlan or -AnalyseCapture, not both.' }
+        if ($RunPlan) { $code = Invoke-HeadlessPlan } else { $code = Invoke-HeadlessCapture }
+    }
+    catch {
+        Write-Step ('ERROR: ' + $_.Exception.Message) Red
+        $code = 2
+    }
+    finally {
+        try { $null = $engine.Dispatch('POST', '/api/run/cancel', '', '', $null) } catch { }
+    }
+    Write-Host ''
+    $why = if ($RunPlan) { @('every run completed and met its targets', 'a target was missed, or a transfer or request failed', 'a run could not start or did not complete') }
+    else { @('the window was analysed', 'no request of the application in the window', 'the analysis could not run') }
+    Write-Step ("Finished with exit code $code (" + $why[[Math]::Min(2, $code)] + ').') $(if ($code -eq 0) { 'Green' } elseif ($code -eq 1) { 'Yellow' } else { 'Red' })
+    $engine.Audit('headless.end', '', "Unattended run finished with exit code $code (" + $why[[Math]::Min(2, $code)] + ')')
+    return $code
+}
+
 # ---------------------------------------------------------------- main
+$Headless = [bool]($RunPlan -or $AnalyseCapture)
 Show-Banner
 Show-Disclaimer
+# A scheduled task cannot answer the prompt, and would wait for it forever.
+if ($Headless -and -not $AcceptDisclaimer) {
+    Write-Host '  Unattended runs (-RunPlan, -AnalyseCapture) need -AcceptDisclaimer: read the notice above, then add it to the command.' -ForegroundColor Yellow
+    exit 2
+}
 if (-not (Confirm-Disclaimer)) {
     Write-Host ''
     Write-Host '  You answered No: nothing was run and nothing was changed.' -ForegroundColor Yellow
-    exit 0
+    exit $(if ($Headless) { 2 } else { 0 })
 }
 Write-Host ''
 Set-SessionExecutionPolicy
@@ -807,6 +1187,11 @@ New-Item -ItemType Directory -Force -Path $DataPath | Out-Null
 Import-PerfLabEngine
 $engine = New-Object BlobPerfLab.Engine($DataPath, $WebRoot)
 $null = Get-StaticEnvironment
+if ($Headless) {
+    Write-Host ''
+    Write-Banner '  Unattended run: no web server, no browser.' Green
+    exit (Invoke-Headless)
+}
 
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 $tokenBytes = New-Object byte[] 32
@@ -829,6 +1214,7 @@ $url = "http://localhost:$($script:BoundPort)/"
 
 Write-Host ''
 Write-Banner "  Ready: $url" Green
+$engine.Audit('tool.start', '', "Web server on port $($script:BoundPort), PowerShell $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)")
 Write-Host '  Only this machine can reach the UI. Press Ctrl+C here (or use Settings > Stop server) to stop.'
 Write-Host ''
 if (-not $NoBrowser) { try { Start-Process $url | Out-Null } catch { Write-Warning "Open $url in a browser." } }
@@ -862,5 +1248,6 @@ finally {
     Write-Host "  Stopping $ProductName..."
     try { $null = $engine.Dispatch('POST', '/api/run/cancel', '', '', $null) } catch { }
     try { $listener.Stop(); $listener.Close() } catch { }
+    $engine.Audit('tool.stop', '', 'Web server stopped')
     Write-Host '  Stopped.'
 }

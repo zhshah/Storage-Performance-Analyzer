@@ -33,7 +33,7 @@ namespace BlobPerfLab
 
     public sealed partial class Engine
     {
-        public const string Version = "1.3.0";
+        public const string Version = "1.4.0";
         public const string ToolName = "Azure Storage Performance Analyzer";
         public static Engine Current;
 
@@ -69,7 +69,11 @@ namespace BlobPerfLab
         {
             try
             {
-                return Route(method.ToUpperInvariant(), path, ParseQuery(query), body ?? "", extras ?? new Hashtable());
+                string m = method.ToUpperInvariant();
+                string before = AuditBefore(m, path);
+                var r = Route(m, path, ParseQuery(query), body ?? "", extras ?? new Hashtable());
+                if (r.Status < 400) AuditAfter(m, path, body, r, before);
+                return r;
             }
             catch (ApiError e) { return Error(e.Status, e.Message); }
             catch (ReadOnlyException e) { return Error(403, e.Message); }
@@ -166,7 +170,12 @@ namespace BlobPerfLab
         {
             var captured = RouteCapture(m, path, body, extras);
             if (captured != null) return captured;
+            var poc = RoutePoc(m, path, body);
+            if (poc != null) return poc;
+            var plans = RoutePlans(m, path, body);
+            if (plans != null) return plans;
             if (m == "GET" && path == "/api/engine") return Ok(EngineInfo());
+            if (m == "GET" && path == "/api/audit") return Ok(ReadAudit(QInt(q, "limit", 200)));
             if (path == "/api/settings") return m == "GET" ? Ok(ReadText(Path.Combine(DataRoot, "settings.json")) ?? "{}") : Ok(SaveSettings(body));
             if (m == "GET" && path == "/api/targets") return Ok(TargetsJson());
             if (m == "POST" && path == "/api/targets/azure") return Ok(ConfigureAzure(Body(body), extras));
@@ -188,6 +197,7 @@ namespace BlobPerfLab
             if (m == "GET" && path == "/api/run/status") return Ok(RunStatus(QInt(q, "files", 0), QInt(q, "samples", 0), QInt(q, "log", 0)));
             if (m == "POST" && path == "/api/run/cancel") return Ok(CancelRun());
             if (m == "GET" && path == "/api/runs") return Ok(ListRuns());
+            if (m == "POST" && path == "/api/tags") return Ok(BulkTags(Body(body)));
             if (m == "POST" && path == "/api/compare/report")
             {
                 var ids = Json.Arr(Json.Get(Body(body), "ids"));
@@ -675,9 +685,11 @@ namespace BlobPerfLab
             Task.Run(async () =>
             {
                 await Runner.RunAsync(c).ConfigureAwait(false);
-                try { Persist(c); }
+                Dictionary<string, object> verdict = null;
+                try { verdict = Persist(c); }
                 catch (Exception ex) { c.Log("error", "Could not save results: " + BlobRest.Flatten(ex)); }
                 c.finished = true;
+                Audit("run.end", c.runId, "Run " + c.status + (verdict != null ? ": " + verdict["result"] + " (exit code " + verdict["exitCode"] + ")" : ""));
             });
             return "{\"runId\":" + Json.Quote(c.runId) + "}";
         }
@@ -738,7 +750,7 @@ namespace BlobPerfLab
             return Json.Serialize(d);
         }
 
-        void Persist(RunContext c)
+        Dictionary<string, object> Persist(RunContext c)
         {
             var stats = Runner.ComputeStats(c);
             var doc = new Dictionary<string, object>();
@@ -793,17 +805,18 @@ namespace BlobPerfLab
             byte[] bytes = new UTF8Encoding(false).GetBytes(json);
             File.WriteAllBytes(Path.Combine(c.dir, "run.json"), bytes);
             c.runJsonSha256 = Hashing.Sha256Hex(bytes);
-            WriteSummary(c.dir, doc, stats, c.runJsonSha256);
+            var verdict = WriteSummary(c.dir, doc, stats, c.runJsonSha256);
             var sb = new StringBuilder();
             lock (c.sync) foreach (var l in c.log) sb.Append(l.utc).Append(" [").Append(l.level).Append("] ").Append(l.msg).Append("\r\n");
             sb.Append(Clock.Iso(DateTime.UtcNow)).Append(" [info] run.json SHA-256 ").Append(c.runJsonSha256).Append("\r\n");
             File.WriteAllText(Path.Combine(c.dir, "run.log"), sb.ToString(), new UTF8Encoding(false));
+            return verdict;
         }
 
-        static void WriteSummary(string dir, Dictionary<string, object> doc, Stats stats, string sha)
+        static Dictionary<string, object> WriteSummary(string dir, Dictionary<string, object> doc, Stats stats, string sha)
         {
             var s = new Dictionary<string, object>();
-            foreach (var k in new[] { "runId", "kind", "name", "testCase", "mode", "status", "startUtc", "endUtc", "customer", "operator", "clientLocation", "azure" })
+            foreach (var k in new[] { "runId", "kind", "name", "testCase", "mode", "status", "error", "startUtc", "endUtc", "customer", "operator", "clientLocation", "azure" })
                 s[k] = doc.ContainsKey(k) ? doc[k] : null;
             var t = doc["target"] as TargetInfo;
             if (t != null)
@@ -845,7 +858,20 @@ namespace BlobPerfLab
                 s["operations"] = stats.operations.Select(x => new Dictionary<string, object> { { "op", x.op }, { "count", x.count }, { "p50", x.ms != null ? x.ms.p50 : 0 }, { "p95", x.ms != null ? x.ms.p95 : 0 }, { "perSec", x.perSec } }).ToList();
             }
             s["runJsonSha256"] = sha;
+            Dictionary<string, object> verdict = null;
+            if (stats != null && doc.ContainsKey("plan"))
+            {
+                verdict = RunVerdict(doc["plan"] as Dictionary<string, object>, stats, Convert.ToString(doc["status"], CultureInfo.InvariantCulture));
+                // The most frequent failure of the measurement, so an unattended run can say why it failed.
+                var ops = doc.ContainsKey("ops") ? doc["ops"] as List<OpRecord> : null;
+                var top = ops == null ? null : ops.Where(o => o.phase == "measure" && (o.status < 200 || o.status >= 300))
+                    .GroupBy(o => (o.status > 0 ? o.status.ToString(CultureInfo.InvariantCulture) + " " : "") + (o.code ?? Clip(o.err ?? "", 120)))
+                    .OrderByDescending(g => g.Count()).FirstOrDefault();
+                if (top != null) verdict["topError"] = top.Key.Trim() + " (" + top.Count().ToString(CultureInfo.InvariantCulture) + "x)";
+                s["verdict"] = verdict;
+            }
             File.WriteAllText(Path.Combine(dir, "summary.json"), Json.Serialize(s), new UTF8Encoding(false));
+            return verdict;
         }
 
         string RunDir(string id)
@@ -872,7 +898,15 @@ namespace BlobPerfLab
                 sb.Append(",\"hasActivity\":").Append(File.Exists(Path.Combine(d, "azure-activity.json")) ? "true" : "false");
                 sb.Append(",\"hasReport\":").Append(File.Exists(Path.Combine(d, "report.html")) ? "true" : "false");
                 sb.Append(",\"hasPack\":").Append(File.Exists(Path.Combine(d, "ai-pack.zip")) ? "true" : "false");
-                sb.Append(",\"hasReport\":").Append(File.Exists(Path.Combine(d, "report.html")) ? "true" : "false");
+                var notes = ReadNotes(d);
+                if (notes != null)
+                {
+                    var ns = new Dictionary<string, object>();
+                    ns["verdict"] = Json.Str(notes, "verdict", "");
+                    ns["tags"] = CleanTags(Json.Get(notes, "tags"), false);
+                    ns["hasText"] = !string.IsNullOrWhiteSpace(Json.Str(notes, "text", ""));
+                    sb.Append(",\"notes\":").Append(Json.Serialize(ns));
+                }
                 sb.Append(",\"dir\":").Append(Json.Quote(d)).Append('}');
                 items.Add(new KeyValuePair<string, string>(id, sb.ToString()));
             }
@@ -914,15 +948,94 @@ namespace BlobPerfLab
 
         string SaveNotes(string dir, Dictionary<string, object> b)
         {
+            var old = ReadNotes(dir);
             var d = new Dictionary<string, object>();
             d["updatedUtc"] = Clock.Iso(DateTime.UtcNow);
-            d["author"] = Json.Str(b, "author", "");
-            d["text"] = Json.Str(b, "text", "");
-            d["verdict"] = Json.Str(b, "verdict", "");
-            string json = Json.Serialize(d);
-            ReadOnly.LocalWrite(dir);
-            File.WriteAllText(Path.Combine(dir, "notes.json"), json, new UTF8Encoding(false));
-            return json;
+            d["author"] = LimitText(Json.Str(b, "author", ""), 120, "The analyst name");
+            d["text"] = LimitText(Json.Str(b, "text", ""), 20000, "The notes");
+            d["verdict"] = LimitText(Json.Str(b, "verdict", ""), 120, "The verdict");
+            d["tags"] = b.ContainsKey("tags") ? CleanTags(Json.Get(b, "tags"), true) : CleanTags(Json.Get(old, "tags"), false);
+            WriteNotes(dir, d);
+            return Json.Serialize(d);
+        }
+
+        static readonly Regex TagRx = new Regex(@"^[A-Za-z0-9 ._:-]{1,32}$", RegexOptions.CultureInvariant);
+
+        // Up to 10 short labels, given as a list or as comma-separated text; strict = refuse an invalid tag instead of skipping it.
+        static List<string> CleanTags(object v, bool strict)
+        {
+            var raw = new List<string>();
+            var list = Json.Arr(v);
+            if (list != null) foreach (var x in list) raw.Add(Convert.ToString(x, CultureInfo.InvariantCulture));
+            else if (v is string) raw.AddRange(((string)v).Split(','));
+            var tags = new List<string>();
+            foreach (var r in raw)
+            {
+                string t = (r ?? "").Trim();
+                if (t.Length == 0) continue;
+                if (!TagRx.IsMatch(t))
+                {
+                    if (strict) throw new ApiError(400, "A tag may hold letters, digits, spaces and . _ : - (at most 32 characters): " + t);
+                    continue;
+                }
+                if (!tags.Any(x => string.Equals(x, t, StringComparison.OrdinalIgnoreCase))) tags.Add(t);
+            }
+            if (tags.Count > 10)
+            {
+                if (strict) throw new ApiError(400, "A run can have at most 10 tags.");
+                tags = tags.Take(10).ToList();
+            }
+            return tags;
+        }
+
+        static string LimitText(string s, int max, string what)
+        {
+            s = s ?? "";
+            if (s.Length > max) throw new ApiError(400, what + " is longer than " + max + " characters.");
+            return s;
+        }
+
+        static Dictionary<string, object> ReadNotes(string dir)
+        {
+            string text = ReadText(Path.Combine(dir, "notes.json"));
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            try { return Json.Obj(Json.Parse(text)); }
+            catch (Exception) { return null; }
+        }
+
+        static void WriteNotes(string dir, Dictionary<string, object> d)
+        {
+            string p = Path.Combine(dir, "notes.json");
+            ReadOnly.LocalWrite(p);
+            File.WriteAllText(p, Json.Serialize(d), new UTF8Encoding(false));
+        }
+
+        // Add or remove tags on several runs at once; their notes and verdicts stay as they are. Nothing is written unless
+        // every run exists and keeps at most 10 tags.
+        string BulkTags(Dictionary<string, object> b)
+        {
+            var ids = Json.Arr(Json.Get(b, "ids"));
+            if (ids == null || ids.Count == 0) throw new ApiError(400, "Select at least one run.");
+            if (ids.Count > 500) throw new ApiError(400, "Select at most 500 runs.");
+            var add = CleanTags(Json.Get(b, "add"), true);
+            var remove = CleanTags(Json.Get(b, "remove"), true);
+            if (add.Count == 0 && remove.Count == 0) throw new ApiError(400, "Give the tags to add or to remove.");
+            var updates = new List<KeyValuePair<string, Dictionary<string, object>>>();
+            foreach (var x in ids)
+            {
+                string id = Convert.ToString(x, CultureInfo.InvariantCulture);
+                string dir = RunDir(id);
+                var d = ReadNotes(dir) ?? new Dictionary<string, object>();
+                var tags = CleanTags(Json.Get(d, "tags"), false);
+                tags.RemoveAll(t => remove.Any(r => string.Equals(r, t, StringComparison.OrdinalIgnoreCase)));
+                foreach (var t in add) if (!tags.Any(y => string.Equals(y, t, StringComparison.OrdinalIgnoreCase))) tags.Add(t);
+                if (tags.Count > 10) throw new ApiError(400, "Run " + id + " would have more than 10 tags.");
+                d["tags"] = tags;
+                d["updatedUtc"] = Clock.Iso(DateTime.UtcNow);
+                updates.Add(new KeyValuePair<string, Dictionary<string, object>>(dir, d));
+            }
+            foreach (var u in updates) WriteNotes(u.Key, u.Value);
+            return "{\"updated\":" + updates.Count.ToString(CultureInfo.InvariantCulture) + "}";
         }
 
         string ClearAzure(string dir, string kind)
@@ -1101,6 +1214,9 @@ namespace BlobPerfLab
                 var acct = await AzureCall(HttpMethod.Get, "https://management.azure.com" + accountId + "?api-version=2023-05-01", token, null).ConfigureAwait(false);
                 if (acct.Key == 200) doc["account"] = new RawJson(acct.Value);
                 else doc["accountError"] = "HTTP " + acct.Key;
+                // Soft delete, versioning and change feed: the data-protection part of the readiness checklist.
+                var blobSvc = await AzureCall(HttpMethod.Get, "https://management.azure.com" + blobId + "?api-version=2023-05-01", token, null).ConfigureAwait(false);
+                if (blobSvc.Key == 200) doc["blobService"] = new RawJson(blobSvc.Value);
                 string json = Json.Serialize(doc);
                 File.WriteAllText(Path.Combine(dir, "azure-metrics.json"), json, new UTF8Encoding(false));
                 return "{\"saved\":\"azure-metrics.json\",\"queries\":" + list.Count + ",\"ok\":" + okCount + "}";
@@ -1197,6 +1313,10 @@ namespace BlobPerfLab
                 var acct = await AzureCall(HttpMethod.Get, "https://management.azure.com" + accountId + "?api-version=2023-05-01", token, null).ConfigureAwait(false);
                 if (acct.Key != 200) throw new InvalidOperationException("Cannot read the storage account (HTTP " + acct.Key + "): " + (acct.Value.Length > 500 ? acct.Value.Substring(0, 500) : acct.Value));
                 doc["account"] = new RawJson(acct.Value);
+                job.message = "Reading blob service settings";
+                var blobSvc = await AzureCall(HttpMethod.Get, "https://management.azure.com" + accountId + "/blobServices/default?api-version=2023-05-01", token, null).ConfigureAwait(false);
+                doc["blobServiceStatus"] = blobSvc.Key;
+                if (blobSvc.Key == 200) doc["blobService"] = new RawJson(blobSvc.Value);
                 job.message = "Reading diagnostic settings";
                 var diag = await AzureCall(HttpMethod.Get, "https://management.azure.com" + accountId + "/blobServices/default/providers/Microsoft.Insights/diagnosticSettings?api-version=2021-05-01-preview", token, null).ConfigureAwait(false);
                 doc["diagnosticSettingsStatus"] = diag.Key;
@@ -1625,7 +1745,8 @@ namespace BlobPerfLab
             }
         }
 
-        public string BuildReport(List<string> ids, string kind)
+        // kind: run, compare or scorecard (pocJson = the saved PoC plan, missing = its linked runs that no longer exist).
+        public string BuildReport(List<string> ids, string kind, string pocJson = null, List<string> missing = null)
         {
             var runs = new StringBuilder();
             var titles = new List<string>();
@@ -1656,15 +1777,24 @@ namespace BlobPerfLab
             data.Append(",\"tool\":").Append(Json.Quote(ToolName));
             data.Append(",\"toolVersion\":").Append(Json.Quote(Version));
             data.Append(",\"generatedOn\":").Append(Json.Quote(Environment.MachineName));
+            if (kind == "scorecard")
+            {
+                data.Append(",\"poc\":").Append(ScriptSafeJson(pocJson));
+                data.Append(",\"missing\":").Append(ScriptSafeJson(Json.Serialize(missing ?? new List<string>())));
+                data.Append(",\"audit\":").Append(ScriptSafeJson(AuditForRuns(ids)));
+            }
             data.Append(",\"runs\":[").Append(runs).Append("]}");
 
             string template = File.ReadAllText(Path.Combine(WebRoot, "report-template.html"), Encoding.UTF8);
             var css = new StringBuilder();
             foreach (var f in new[] { "css/report.css" }) css.Append(File.ReadAllText(Path.Combine(WebRoot, f), Encoding.UTF8)).Append('\n');
             var js = new StringBuilder();
-            foreach (var f in new[] { "js/util.js", "js/icons.js", "js/charts.js", "js/commands.js", "js/report.js", "js/capture.js" }) js.Append(File.ReadAllText(Path.Combine(WebRoot, f), Encoding.UTF8)).Append('\n');
+            var jsFiles = new List<string> { "js/util.js", "js/icons.js", "js/charts.js", "js/commands.js", "js/report.js", "js/capture.js", "js/readiness.js" };
+            if (kind == "scorecard") jsFiles.Add("js/poc.js");
+            foreach (var f in jsFiles) js.Append(File.ReadAllText(Path.Combine(WebRoot, f), Encoding.UTF8)).Append('\n');
             js.Append(EmbeddedIcons());
-            string title = (kind == "compare" ? "Comparison report - " : "Performance report - ") + string.Join(", ", titles.ToArray());
+            string title = kind == "scorecard" ? "PoC scorecard - " + (Json.Str(Json.Obj(TryParse(pocJson ?? "")), "name", "") ?? "")
+                : (kind == "compare" ? "Comparison report - " : "Performance report - ") + string.Join(", ", titles.ToArray());
             string html = template
                 .Replace("@@TITLE@@", System.Net.WebUtility.HtmlEncode(title))
                 .Replace("/*@@CSS@@*/", css.ToString().Replace("</style", "<\\/style"))

@@ -173,7 +173,7 @@ namespace BlobPerfLab
         const string UploadOps = "\"PutBlob\", \"PutBlock\", \"PutBlockList\", \"AppendBlock\", \"PutPage\", \"PutBlockFromURL\", \"PutBlobFromURL\", \"CopyBlob\", \"CopyBlobFromURL\"";
         const string CommitOps = "\"PutBlob\", \"PutBlockList\", \"PutBlobFromURL\", \"CopyBlob\", \"CopyBlobFromURL\"";
         const string PartOps = "\"PutBlock\", \"PutBlockFromURL\", \"AppendBlock\", \"PutPage\"";
-        static readonly string[] ActivityTables = { "scope", "overview", "operations", "minutes", "series", "seconds", "topSeconds", "callers", "errors", "uploads", "uploadFiles", "sizes", "slowest", "containers", "connections", "metricRange", "busy", "flight", "blobCounts", "kindScope", "leftOut", "nearby" };
+        static readonly string[] ActivityTables = { "scope", "overview", "operations", "minutes", "series", "seconds", "topSeconds", "callers", "errors", "uploads", "uploadFiles", "sizes", "slowest", "containers", "connections", "metricRange", "busy", "flight", "blobCounts", "kindScope", "leftOut", "nearby", "hotBlobs" };
         // How far before and after the window the analysis looks for the application's requests (a test run before Start or after Stop).
         const int NearbyMinutes = 60;
 
@@ -285,7 +285,7 @@ namespace BlobPerfLab
         {
             var plan = new Dictionary<string, object>();
             plan["readOnly"] = true;
-            foreach (var part in new[] { new[] { "targets", "uploadMiBps", "downloadMiBps", "latencyP95Ms", "iopsMin" }, new[] { "planning", "linkMbps", "migrateTB" } })
+            foreach (var part in new[] { new[] { "targets", "uploadMiBps", "downloadMiBps", "latencyP95Ms", "iopsMin" }, new[] { "planning", "linkMbps", "migrateTB", "loadMultiplier" } })
             {
                 var src = Json.Obj(Json.Get(p, part[0]));
                 var dst = new Dictionary<string, object>();
@@ -592,7 +592,9 @@ namespace BlobPerfLab
             // by kind: a test that ran before Start or after Stop
             sb.Append("StorageBlobLogs\n| where TimeGenerated between ((t0 - ").Append(NearbyMinutes).Append("m) .. (t1 + ").Append(NearbyMinutes).Append("m)) and (TimeGenerated < t0 or TimeGenerated > t1)\n| where AccountName =~ \"").Append(account).Append("\"\n").Append(Classify()).Append('\n');
             sb.Append("| where (").Append(match).Append(") and not(Tool) and not(AzureSvc)\n");
-            sb.Append("| summarize Requests = count(), First = min(TimeGenerated), Last = max(TimeGenerated), Callers = dcount(Ip), Example = take_any(strcat(Ip, \" \", substring(UserAgentHeader, 0, 80))) by Side = iff(TimeGenerated < t0, \"Before\", \"After\"), Kind");
+            sb.Append("| summarize Requests = count(), First = min(TimeGenerated), Last = max(TimeGenerated), Callers = dcount(Ip), Example = take_any(strcat(Ip, \" \", substring(UserAgentHeader, 0, 80))) by Side = iff(TimeGenerated < t0, \"Before\", \"After\"), Kind;\n");
+            // 22 the busiest single blobs: their peak requests in one second, against the target for a single blob
+            sb.Append("base | where isnotempty(ObjectKey) | summarize N = count() by ObjectKey, S = bin(TimeGenerated, 1s) | summarize Peak = max(N), Requests = sum(N), Seconds = count() by ObjectKey | top 5 by Peak desc");
             return sb.ToString();
         }
 

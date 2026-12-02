@@ -14,7 +14,7 @@ Read-only. Nothing to install. Nothing deployed.
 ![Deploys: nothing](https://img.shields.io/badge/deploys-nothing-2ea44f)
 ![PowerShell 5.1 and 7+](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
-![Version 1.3.0](https://img.shields.io/badge/version-1.3.0-6f42c1)
+![Version 1.4.0](https://img.shields.io/badge/version-1.4.0-6f42c1)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -107,6 +107,11 @@ That is the kind of answer the tool is built for: a number, the reason behind it
 - **Application recorder:** time the real application while testers press a key at each moment, and see when each
   file appears in Azure.
 - **Live dashboard:** throughput, requests in flight, CPU and network adapter counters, sampled every 250 ms.
+- **Saved plans, presets and series:** save a test with the blobs it reads as a plan and repeat it exactly; start from
+  four presets (quick health check, migration throughput, small files and IOPS, latency SLA); or run the same test up
+  to 96 times, minutes apart, tagged together as one series.
+- **Unattended runs:** the same plans from the command line, for Task Scheduler or a pipeline, with the Azure evidence
+  attached, the reports saved and an exit code that says pass or fail (see [Unattended runs](#unattended-runs-command-line)).
 
 **Prove**
 
@@ -122,6 +127,8 @@ That is the kind of answer the tool is built for: a number, the reason behind it
 - **Integrity:** every download is hashed with SHA-256 and checked against the blob's `sha256` metadata when it has one.
 - **Tamper-evident results:** each run is saved once with a SHA-256 fingerprint, which the report re-checks every time
   it is opened.
+- **Activity log:** every action of the tool (tests, captures, Azure evidence read, reports, packs, plans, notes, tags,
+  deletions, settings changed) is recorded with the time and the Windows user, without secrets, in `audit.log`.
 
 **Decide**
 
@@ -129,6 +136,16 @@ That is the kind of answer the tool is built for: a number, the reason behind it
   needed to move your data volume.
 - **Acceptance targets:** Pass or Fail against your targets for throughput, p95 latency and operations per second.
 - **Recommendations:** numbered next steps, including the matching AzCopy setting (`AZCOPY_CONCURRENCY_VALUE`).
+- **Account readiness and headroom:** the account's configuration (kind, redundancy, minimum TLS, network access,
+  shared key access, soft delete and versioning) and the measured peak load (requests per second, ingress, egress and
+  the busiest single blob) against Azure's published scalability targets for the account's type and region, projected
+  by an expected production load factor: comfortable, watch or at risk.
+- **Stability over time:** how steady the throughput or request rate stayed during a test: the variation from slice to
+  slice, the slowest slice, the drift from the first to the last third, and the time at or above the target.
+- **PoC plan and sign-off scorecard:** list the acceptance test cases of a proof of concept with their criteria, link
+  the runs and captures that prove them, and get passed, failed or open per case and a scorecard with the evidence
+  inside, the record of who ran it, and room for the sign-off.
+- **Results management:** search, filter, tag, compare and delete runs in bulk, export the list as CSV and chart a trend.
 - **Comparisons:** Azure against today's storage, or before against after a change, with the first run as the baseline.
 - **Exports:** a self-contained HTML report, PDF, and an **AI analysis pack** (one zip with the full context and a
   ready-made prompt) for GitHub Copilot or Microsoft 365 Copilot.
@@ -343,16 +360,17 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
    **No** stops without running or changing anything.
 2. After **Yes**, it checks what it needs, compiles its measurement engine from source, and opens
    `http://localhost:8765/`. Only this computer can reach that page.
-3. Follow the six steps in the app:
+3. Follow the seven steps in the app:
 
 | Step | Page | What you do |
 | --- | --- | --- |
 | 1 | **Azure monitoring set-up** | Optional: check, read-only, that Azure metrics and request logs can be read |
 | 2 | **Storage targets** | Connect the Azure container (Microsoft Entra ID, SAS or key) and, for the baseline, a folder or share; the tool tests DNS, TLS, the clock and read access |
 | 3 | **Test files** | Pick blobs already in the container, and the same files on the share |
-| 4 | **Run a test** | Choose a test, watch it live |
+| 4 | **Run a test** | Choose a test or a saved plan, run it once or as a series, watch it live |
 | 5 | **App-driven tests** | Optional: your application makes the requests; capture what it does on the storage account, or time it with the recorder |
-| 6 | **Results and reports** | Read the verdict, attach Azure evidence, export HTML, PDF or the AI analysis pack, compare runs |
+| 6 | **Results and reports** | Read the verdict, attach Azure evidence, tag and filter runs, export HTML, PDF, CSV or the AI analysis pack, compare runs |
+| 7 | **PoC scorecard** | Optional: list the acceptance test cases, link the runs that prove them, export the scorecard for the sign-off |
 
 For a quick check, the **Download test** page connects, picks blobs and measures in one place. Stop the tool with
 **Ctrl+C** in the console or **Settings > Stop server**.
@@ -380,6 +398,49 @@ Each step gets a green check mark in the menu when it is done.
 
 Parameters work with the launcher too, for example `Start-StoragePerformanceAnalyzer.cmd -Port 9000`. Use a separate
 `-DataPath` per customer or project, so runs and settings stay apart.
+
+### Unattended runs (command line)
+
+Save a test as a plan on the **Run a test** page (**Save this test as a plan**): the plan holds the test, its settings
+and the blobs or files it reads, never credentials. Run it without the browser, for example every night from Task
+Scheduler or from a pipeline:
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.ps1 -RunPlan "Nightly latency" `
+    -Repeat 4 -IntervalMinutes 15 -WaitForEvidence 15 -ReportFolder D:\Reports -AcceptDisclaimer
+```
+
+| Parameter | Purpose |
+| --- | --- |
+| `-RunPlan <name or file>` | The saved plan (its name, or the path of a plan file) to run, then exit |
+| `-Repeat <1-96>` | Run it several times; the runs of a series are tagged together (`series-<date>-<time>`) |
+| `-IntervalMinutes <1-1440>` | Minutes from the start of one run to the start of the next (default 15) |
+| `-WaitForEvidence <0-120>` | Wait up to this many minutes for the Azure Monitor metrics and request logs, and attach them before the reports are made |
+| `-ReportFolder <folder>` | Also save a copy of each report there (each run folder always keeps its own) |
+| `-AnalyseCapture "<start>,<end>"` | Instead of a plan: analyse what the application did in a past UTC window (account, workspace and filter from Settings) |
+
+- **Sign-in:** the target is connected with the Azure sign-in of the user the task runs as (`az login` or
+  `Connect-AzAccount`), or with a SAS token in the environment variable `PERFLAB_SAS`, read once and never saved.
+- **Targets:** the acceptance targets in Settings at the time of the run apply, as for a test started on the page.
+- **Exit codes:** `0` = every run completed and met its acceptance targets (or none are set); `1` = a target was
+  missed, a transfer or request failed, or a file failed its integrity check; `2` = a run could not start or did not
+  complete (sign-in, target, plan or network problem). With `-AnalyseCapture`: `0` = analysed, `1` = no request of the
+  application in the window, `2` = error.
+- **Scheduling:** the **Run unattended** button next to a saved plan shows the exact command and a
+  `Register-ScheduledTask` line for a daily task. The tool never creates scheduled tasks itself.
+- Every unattended start and end is recorded in the activity log, like the actions of the web app.
+
+### Proof of concept: plan, evidence and sign-off
+
+1. Open **PoC scorecard** (step 7) and start a plan with the 7 app-driven sub-tests, the 5 tool-driven read tests,
+   both, or an empty plan. Each test case has acceptance criteria (for example upload at least 8 MiB/s, p95 at most
+   200 ms, error rate at most 1%, time at target at least 90%), an owner and notes.
+2. Run the tests and captures, then link each run to its case (the quick links suggest runs by tag and sub-test). The
+   most recent run with a measurement decides; a decision of the PoC team (passed, failed, waived, not applicable) is
+   shown as such.
+3. **Export scorecard** makes one HTML file with every linked run inside: the results per case, the evidence with the
+   SHA-256 of each run, the account readiness, the record of who ran each piece of evidence, findings, and the sign-off
+   table for the customer and Microsoft or the partner.
 
 ### Where to run it
 
@@ -415,6 +476,9 @@ Parameters work with the launcher too, for example `Start-StoragePerformanceAnal
   everything that runs can be reviewed.
 - **Your data stays with you.** Runs are saved in the data folder only. Reports and AI packs include computer, account,
   container and blob names and IP addresses, so share them only where your organisation allows.
+- **Accountable.** The activity log (`audit.log` in the data folder, the older half moved to `audit.1.log` at 5 MB)
+  records what the tool did, when and as which Windows user. It holds names, IDs, counts and setting names only:
+  entries are never copied from requests, and token, key and SAS signature patterns are removed before writing.
 
 ## Limitations
 
@@ -436,9 +500,10 @@ Parameters work with the launcher too, for example `Start-StoragePerformanceAnal
 
 ```text
 Start-StoragePerformanceAnalyzer.cmd   double-click launcher (execution policy Bypass for that process only)
-Start-StoragePerformanceAnalyzer.ps1   host: start-up checks, local web server, Windows pickers, Azure sign-in, environment evidence
-src/engine/*.cs                        measurement engine (C#, compiled at start-up): REST client, runner, probe, recorder, activity capture, API, AI pack
-web/                                   the local web app: pages, charts, report renderer, AI pack builder, command generator
+Start-StoragePerformanceAnalyzer.ps1   host: start-up checks, local web server, unattended runs, Windows pickers, Azure sign-in, environment evidence
+src/engine/*.cs                        measurement engine (C#, compiled at start-up): REST client, runner, probe, recorder, activity capture, API,
+                                       saved plans and verdicts, PoC plan, activity log, AI pack
+web/                                   the local web app: pages, charts, report renderer, readiness and PoC scorecard, AI pack builder, command generator
 web/img/azure/                         Azure service icons (Microsoft Azure Architecture Icons, unchanged)
 web/img/icons/                         the tool's own icons
 ```
@@ -448,15 +513,19 @@ At the first start, the tool creates its data folder (`data/`, ignored by git):
 ```text
 data/
   settings.json              non-secret settings
+  poc.json                   the PoC plan: test cases, criteria, linked runs, sign-off (optional)
+  plans/<name>.json          saved test plans (optional)
+  audit.log, audit.1.log     activity log, one JSON line per action
   runs/<runId>/
     run.json                 the complete, fingerprinted record of the run
-    summary.json             run summary with the SHA-256 of run.json
+    summary.json             run summary with the SHA-256 of run.json and the pass/fail verdict
     report.html              last exported self-contained report
     ai-pack.zip              last AI analysis pack (optional)
     azure-metrics.json       Azure Monitor data (optional)
     azure-logs.json          StorageBlobLogs rows (optional)
     azure-activity.json      analysis of an application activity capture (captures only)
-    notes.json               notes and verdict (optional)
+    azure-resource.json      storage account properties, read for the readiness check (optional)
+    notes.json               notes, verdict and tags (optional)
 ```
 
 Verify a run at any time with `Get-FileHash .\data\runs\<runId>\run.json -Algorithm SHA256`.
@@ -480,6 +549,7 @@ Verify a run at any time with `Get-FileHash .\data\runs\<runId>\run.json -Algori
 | The monitoring check can't find the account | It is in another subscription or tenant than your default sign-in: enter its subscription and tenant ID on the set-up page, or run `az login --tenant <tenant>` |
 | TLS warning about the certificate issuer | A proxy or firewall inspects TLS; the results include its overhead |
 | The AI analysis pack has no PDF | Microsoft Edge or Google Chrome is missing, or a policy blocks headless mode. The pack still has the HTML report |
+| A scheduled run ends with exit code 2 | Run the same command in a console as the task's user to see why. "No Microsoft Entra ID sign-in": sign in once as that user (`az login`), or give the task a SAS token in `PERFLAB_SAS`; "No saved plan named": save the plan in the same `-DataPath` |
 
 </details>
 
@@ -538,6 +608,23 @@ workspace, if your team turns them on. The tool itself creates nothing.
 Yes. The **AI analysis pack** is one zip with the report (HTML and PDF), every measurement as CSV, a full context
 document and a ready-made expert prompt for GitHub Copilot (agent mode in VS Code) or Microsoft 365 Copilot. It holds no
 keys or tokens.
+
+**Can I schedule tests?**
+Yes. Save the test as a plan and run it with `-RunPlan` from Task Scheduler or a pipeline: see
+[Unattended runs](#unattended-runs-command-line). Each run is a normal run in the results, with its report, its Azure
+evidence when you let it wait for it, and a pass/fail exit code. Within the app, **Repeat** runs the same test up to 96
+times, minutes apart, while the page stays open.
+
+**Is the account itself ready for production load?**
+The readiness card in each report reads the account's properties (with Monitoring Reader or Reader) and compares the
+busiest second of the test and the busiest Azure Monitor minute with Azure's published scalability targets for the
+account's type and region, multiplied by the expected production load from Settings. Standard accounts have fixed
+targets (for example 20,000 requests per second in smaller regions); premium block blob accounts have no fixed
+published target, so the card shows the measured load without a percentage.
+
+**Who did what, and when?**
+**Settings > Activity log** lists every action of the tool with the Windows user, and exports it as CSV. The PoC
+scorecard includes the record of its evidence runs, and each AI pack the record of its run.
 
 **Is it a Microsoft product?**
 No. It's a custom tool, provided as is. See the [disclaimer](#disclaimer).
