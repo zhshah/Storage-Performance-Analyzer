@@ -53,10 +53,10 @@
   }
 
   function relLabel(ms) {
-    if (Math.abs(ms) < 1000) return Math.round(ms) + ' ms';
+    if (Math.abs(ms) < 999.5) return Math.round(ms) + ' ms';
     const sec = ms / 1000;
-    if (sec < 60) return (Math.round(sec * 10) / 10) + ' s';
-    const m = Math.floor(sec / 60), r = Math.round(sec - m * 60);
+    if (sec < 59.95) return (Math.round(sec * 10) / 10) + ' s';
+    const t = Math.round(sec), m = Math.floor(t / 60), r = t - m * 60;
     return m + ':' + ('0' + r).slice(-2);
   }
 
@@ -486,6 +486,68 @@
         }
       });
     });
+  };
+
+  // ---------------------------------------------------------------- cumulative distribution (log x)
+  // One step curve per series: the share of its values at or below x, on a logarithmic x axis. Dashed guides mark the
+  // median and p95; the hover line reads every curve at the same x.
+  C.cdf = function (container, opts) {
+    const series = (opts.series || []).map(function (sr, i) {
+      const v = (sr.values || []).filter(function (x) { return x > 0 && isFinite(x); }).sort(function (p, q) { return p - q; });
+      return { name: sr.name, color: sr.color || C.palette[i % C.palette.length], v: v };
+    }).filter(function (sr) { return sr.v.length; });
+    if (!series.length) return emptyState(container, opts.empty);
+    const xo = opts.x || {};
+    let xmin = Infinity, xmax = -Infinity;
+    series.forEach(function (sr) { xmin = Math.min(xmin, sr.v[0]); xmax = Math.max(xmax, sr.v[sr.v.length - 1]); });
+    const f = frame(container, Object.assign({}, opts, { margin: Object.assign({ l: 50 }, opts.margin || {}), legendItems: series.map(function (sr) { return { name: sr.name, color: sr.color }; }) }));
+    const a = Math.log10(xmin) - 0.06, b = Math.log10(Math.max(xmax, xmin * 1.01)) + 0.06;
+    const X = function (v) { return f.m.l + (Math.log10(v) - a) / (b - a) * f.iw; };
+    const Y = function (p) { return f.m.t + f.ih - p * f.ih; };
+    const g = s('g', { class: 'plc-axis' }, f.svg);
+    [0, 0.25, 0.5, 0.75, 1].forEach(function (p) {
+      const y = Y(p);
+      s('line', { x1: f.m.l, x2: f.m.l + f.iw, y1: y, y2: y, class: 'plc-grid' }, g);
+      text(g, f.m.l - 8, y + 4, Math.round(p * 100) + '%', { 'text-anchor': 'end' });
+    });
+    logTicks(Math.pow(10, a), Math.pow(10, b), xo.kind).forEach(function (v) {
+      const x = X(v);
+      if (x < f.m.l - 1 || x > f.m.l + f.iw + 1) return;
+      s('line', { x1: x, x2: x, y1: f.m.t, y2: f.m.t + f.ih, class: 'plc-grid' }, g);
+      text(g, x, f.m.t + f.ih + 17, xo.format ? xo.format(v) : String(v), { 'text-anchor': 'middle' });
+    });
+    s('line', { x1: f.m.l, x2: f.m.l + f.iw, y1: f.m.t + f.ih, y2: f.m.t + f.ih, class: 'plc-baseline' }, g);
+    if (xo.label) text(g, f.m.l + f.iw / 2, f.height - 3, xo.label, { 'text-anchor': 'middle', class: 'plc-axis-label' });
+    [[0.5, 'p50'], [0.95, 'p95']].forEach(function (q) {
+      const y = Y(q[0]);
+      s('line', { x1: f.m.l, x2: f.m.l + f.iw, y1: y, y2: y, stroke: '#8593aa', 'stroke-width': 1, 'stroke-dasharray': '3 4' }, f.svg);
+      text(f.svg, f.m.l + 4, y - 4, q[1], { class: 'plc-marker-label', fill: '#5c6b85' });
+    });
+    series.forEach(function (sr) {
+      // At most about 1,500 steps are drawn: each step is the last value of a block of equal size.
+      const n = sr.v.length, step = Math.max(1, Math.ceil(n / 1500));
+      let d = 'M' + X(sr.v[0]).toFixed(1) + ',' + Y(0).toFixed(1), prev = 0;
+      for (let k = Math.min(step, n) - 1; ; k = Math.min(k + step, n - 1)) {
+        const x = X(sr.v[k]).toFixed(1);
+        d += 'L' + x + ',' + Y(prev).toFixed(1) + 'L' + x + ',' + Y((k + 1) / n).toFixed(1);
+        prev = (k + 1) / n;
+        if (k >= n - 1) break;
+      }
+      s('path', { d: d, fill: 'none', stroke: sr.color, 'stroke-width': 2.2, 'stroke-linejoin': 'round', class: 'plc-cdf' }, f.svg);
+    });
+    const upto = function (arr, x) { let lo = 0, hi = arr.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] <= x) lo = mid + 1; else hi = mid; } return lo; };
+    const cross = s('line', { x1: 0, x2: 0, y1: f.m.t, y2: f.m.t + f.ih, class: 'plc-cross', visibility: 'hidden' }, f.svg);
+    const overlay = s('rect', { x: f.m.l, y: f.m.t, width: f.iw, height: f.ih, fill: 'transparent' }, f.svg);
+    overlay.addEventListener('mousemove', function (ev) {
+      const rect = f.svg.getBoundingClientRect();
+      const px = (ev.clientX - rect.left) * (f.width / rect.width);
+      const xv = Math.pow(10, a + (px - f.m.l) / f.iw * (b - a));
+      cross.setAttribute('x1', px); cross.setAttribute('x2', px); cross.setAttribute('visibility', 'visible');
+      let html = '<div class="plc-tip-h">At most ' + PL.esc(xo.format ? xo.format(xv) : PL.num(xv, 1)) + '</div>';
+      series.forEach(function (sr) { html += '<div class="plc-tip-r"><i style="background:' + sr.color + '"></i>' + PL.esc(sr.name) + '<b>' + PL.esc(PL.pct(100 * upto(sr.v, xv) / sr.v.length, 0)) + '</b></div>'; });
+      showTip(f, html, px, (ev.clientY - rect.top) * (f.height / rect.height));
+    });
+    overlay.addEventListener('mouseleave', function () { hideTip(f); cross.setAttribute('visibility', 'hidden'); });
   };
 
   // ---------------------------------------------------------------- donut

@@ -327,16 +327,68 @@ body.standalone #report-root { max-width: 1200px; margin: 0 auto; padding: 24px 
 .rpt-poc-method { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: 13px; color: var(--ink2); }
 .rpt-poc-sign { display: inline-block; min-width: 150px; border-bottom: 1px solid var(--ink3); }
 
+/* presentation mode: the report as full-screen slides */
+html.rpt-showing, html.rpt-showing body { overflow: hidden; }
+.rpt-show { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; color: #e8eef8;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  background: radial-gradient(1200px 620px at 88% -12%, rgba(58,150,221,.24), transparent 62%), radial-gradient(900px 520px at -8% 112%, rgba(91,75,183,.24), transparent 60%), linear-gradient(135deg, #07152b, #0d2240 58%, #12355c); }
+.rpt-show:focus { outline: none; }
+.rpt-show-top { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.rpt-show-brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; font-size: 13.5px; color: #fff; white-space: nowrap; }
+.rpt-show-brand .pli { border-radius: 6px; }
+.rpt-show-title { flex: 1 1 auto; min-width: 0; text-align: center; font-size: 14px; font-weight: 600; color: #c4d3ea; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rpt-show-count { font-variant-numeric: tabular-nums; font-size: 13px; color: #9fb3d1; margin-right: 4px; }
+.rpt-show-btn { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.06); color: #e8eef8; cursor: pointer; }
+.rpt-show-btn:hover, .rpt-show-btn:focus-visible { background: rgba(255,255,255,.16); outline: none; }
+.rpt-show-stage { position: relative; flex: 1 1 auto; overflow: auto; padding: 20px 66px; }
+.rpt-show-holder { position: relative; margin: 0 auto; }
+.rpt-show-slide { position: absolute; left: 0; top: 0; width: 1180px; transform-origin: 0 0; padding: 26px 30px 30px; border-radius: 18px; background: #f5f7fb; box-shadow: 0 30px 80px -30px rgba(0,0,0,.65); }
+.rpt-show-slide.is-cover { padding: 0; background: transparent; box-shadow: 0 30px 80px -30px rgba(0,0,0,.65); border-radius: 14px; }
+.rpt-show-slide > * { margin-top: 0 !important; }
+.rpt-show-slide .no-print { display: none !important; }
+.rpt-show-holder.in-r { animation: rptShowR .32s cubic-bezier(.2,.7,.2,1); }
+.rpt-show-holder.in-l { animation: rptShowL .32s cubic-bezier(.2,.7,.2,1); }
+@keyframes rptShowR { from { opacity: 0; transform: translateX(46px); } to { opacity: 1; transform: none; } }
+@keyframes rptShowL { from { opacity: 0; transform: translateX(-46px); } to { opacity: 1; transform: none; } }
+.rpt-show-nav { position: absolute; top: 50%; width: 44px; height: 72px; margin-top: -36px; border: 0; border-radius: 12px; background: rgba(255,255,255,.07); color: #fff; cursor: pointer; display: grid; place-items: center; opacity: .55; transition: opacity .15s, background .15s; }
+.rpt-show-nav:hover, .rpt-show-nav:focus-visible { opacity: 1; background: rgba(255,255,255,.16); outline: none; }
+.rpt-show-nav:disabled { opacity: .12; cursor: default; }
+.rpt-show-nav.prev { left: 11px; }
+.rpt-show-nav.next { right: 11px; }
+.rpt-show-bar { flex: 0 0 auto; height: 4px; background: rgba(255,255,255,.08); }
+.rpt-show-bar i { display: block; width: 0; height: 100%; background: linear-gradient(90deg, #3a96dd, #8b7cf6); transition: width .3s ease; }
+.rpt-show-hint { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); font-size: 12px; color: #b9c9e2; background: rgba(7,21,43,.78); padding: 6px 14px; border-radius: 999px; pointer-events: none; white-space: nowrap; animation: rptHint 5s forwards; }
+@keyframes rptHint { 0%, 78% { opacity: 1; } 100% { opacity: 0; } }
+.rpt-show-grid { position: absolute; top: 55px; left: 0; right: 0; bottom: 4px; overflow: auto; padding: 28px; background: rgba(7,21,43,.94); display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; align-content: start; }
+.rpt-show-grid[hidden] { display: none; }
+.rpt-show-tile { display: flex; gap: 12px; align-items: flex-start; text-align: left; padding: 14px 16px; min-height: 84px; border-radius: 12px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.05); color: #e8eef8; cursor: pointer; font: inherit; }
+.rpt-show-tile:hover, .rpt-show-tile:focus-visible { background: rgba(255,255,255,.12); outline: none; }
+.rpt-show-tile.cur { border-color: #3a96dd; box-shadow: inset 0 0 0 1px #3a96dd; }
+.rpt-show-tile .n { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; font-weight: 700; background: rgba(58,150,221,.2); color: #9fd0ff; }
+.rpt-show-tile b { font-weight: 600; font-size: 14px; line-height: 1.35; }
+.rpt-show-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.rpt-present-fab { position: fixed; right: 22px; bottom: 22px; z-index: 50; display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 999px; border: 0; color: #fff; font: 600 14px "Segoe UI", system-ui, sans-serif; cursor: pointer; background: linear-gradient(135deg, #0f6cbd, #5b4bb7); box-shadow: 0 10px 26px -10px rgba(15,108,189,.8); }
+.rpt-present-fab:hover, .rpt-present-fab:focus-visible { filter: brightness(1.1); outline: none; }
+@media (prefers-reduced-motion: reduce) {
+  .rpt-show-holder.in-r, .rpt-show-holder.in-l, .rpt-show-hint { animation: none; }
+  .rpt-show-bar i { transition: none; }
+}
+
 @media (max-width: 900px) {
   .rpt-grid2, .rpt-grid2.wide-right { grid-template-columns: 1fr; }
   .rpt-kv { grid-template-columns: 1fr; }
   .rpt-checks { grid-template-columns: 1fr; }
   .rpt-kpis.bal, .rpt-cover-meta.bal, .rpt-score.bal { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rpt-subtests.bal { grid-template-columns: 1fr; }
+  .rpt-show-stage { padding: 14px 46px; }
+  .rpt-show-nav { width: 34px; }
+  .rpt-show-nav.prev { left: 6px; }
+  .rpt-show-nav.next { right: 6px; }
 }
 
 @media print {
   @page { size: A4; margin: 12mm 11mm; }
+  .rpt-show, .rpt-present-fab { display: none !important; }
   body, body.standalone { background: #fff; }
   body.standalone #report-root { padding: 0; max-width: none; }
   .no-print { display: none !important; }

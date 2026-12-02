@@ -117,6 +117,7 @@
     ext: '<path d="M14 5h5v5m0-5-8 8M10 5H6.5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19h11a1.5 1.5 0 0 0 1.5-1.5V14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
     print: '<path d="M7 9V4h10v5M7 17H5.5A1.5 1.5 0 0 1 4 15.5v-5A1.5 1.5 0 0 1 5.5 9h13a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H17M7 14h10v6H7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
     search: '<circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4.5-4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+    present: '<rect x="3" y="4" width="18" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 16v4M8 20h8M10 8.5v4l3.5-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
     cloud: '<path d="M7.5 18.5a4 4 0 0 1-.5-7.97A5.5 5.5 0 0 1 17.6 9.1 4.5 4.5 0 0 1 17 18.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
     spark: '<path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.3l-1.9-5.5L4.5 10.9 10.1 9z" fill="currentColor"/><path d="m18.6 15.2.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" fill="currentColor" opacity=".75"/>',
     // GitHub mark (GitHub, Inc.), used only to link to the developer's GitHub profile on the About page.
@@ -131,6 +132,11 @@
     opts = opts || {};
     const b = h('button', { type: 'button', class: 'btn ' + (opts.cls || ''), title: opts.title || null, disabled: opts.disabled || null }, opts.icon ? icon(opts.icon) : null, label);
     if (opts.onclick) b.addEventListener('click', function (ev) { runBusy(b, opts.onclick, ev); });
+    return b;
+  }
+  // Shows the report in host as full-screen slides for a meeting (presentation mode, report.js).
+  function presentBtn(host) {
+    const b = btn('Present', { cls: 'sm', icon: 'present', title: 'Show this report full screen, one section at a time, for a meeting (P)', onclick: function () { R.present(host.querySelector('.rpt'), { fullscreen: true, returnFocus: b }); } });
     return b;
   }
   async function runBusy(b, fn, ev) {
@@ -454,6 +460,10 @@
 
   // =================================================================== routing
   const PAGES = {};
+  // A page that awaits data before it draws takes routeLive() first and stops when a newer route() (another page, or the
+  // same page again) has cleared the view meanwhile, so two renders never stack up on one page.
+  let routeGen = 0;
+  function routeLive() { const g = routeGen; return function () { return g === routeGen; }; }
   function route() {
     clearTimers();
     const m = (location.hash || '#/transfer').match(/^#\/([^/?]+)\/?([^?]*)/);
@@ -462,8 +472,10 @@
     S.page = page;
     document.querySelectorAll('#nav a').forEach(function (a) { a.classList.toggle('active', a.dataset.route === page || (page === 'recorder' && a.dataset.route === 'capture')); });
     PL.clear(view);
+    routeGen++;
+    const live = routeLive();
     const fn = PAGES[page] || PAGES.transfer;
-    Promise.resolve(fn(arg)).catch(function (e) { view.appendChild(h('div', { class: 'card' }, h('h2', null, 'Something went wrong'), h('p', { class: 'muted' }, e.message))); });
+    Promise.resolve(fn(arg)).catch(function (e) { if (live()) view.appendChild(h('div', { class: 'card' }, h('h2', null, 'Something went wrong'), h('p', { class: 'muted' }, e.message))); });
     view.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }
@@ -508,7 +520,9 @@
 
   PAGES.transfer = async function (arg) {
     txState();
+    const live = routeLive();
     const st = await api('GET', '/api/run/status?files=0&samples=0&log=0');
+    if (!live()) return;
     if (st.active && TX_CASES[st.testCase]) { renderTxLive(st); return; }
     if (arg) return renderTxResult(arg);
     renderTransfer(st);
@@ -1098,7 +1112,12 @@
   // =================================================================== Overview
   PAGES.overview = async function () {
     const s = S.settings;
-    const runs = await loadRuns().catch(function () { return []; });
+    const live = routeLive();
+    const got = await Promise.all([loadRuns().catch(function () { return []; }),
+      S.poc === undefined ? api('GET', '/api/poc').then(function (p) { return p && Array.isArray(p.cases) ? p : null; }).catch(function () { return null; }) : S.poc]);
+    if (!live()) return;
+    const runs = got[0];
+    if (S.poc === undefined) S.poc = got[1];
     const az = S.targets.azure, fs = S.targets.fs;
     const synthetic = runs.filter(function (r) { return r.summary.kind !== 'recorder' && r.summary.kind !== 'capture'; });
     const recs = runs.filter(function (r) { return r.summary.kind === 'recorder'; });
@@ -1117,13 +1136,17 @@
     const step = function (n, href, title, text, status, iconName) {
       return h('a', { class: 'step', href: href }, h('span', { class: 'sn sni' }, ico(iconName, 20), h('b', null, n)), status ? h('span', { class: 'st' }, status) : null, h('h3', null, title), h('p', null, text));
     };
+    const pocCases = S.poc ? S.poc.cases || [] : [];
+    const pocLinkedCases = pocCases.filter(function (c) { return (c.runs || []).length; }).length;
+    const pocStatus = stepsDone().poc ? tag('signed off', 'ok') : S.poc ? tag(pocLinkedCases + ' of ' + pocCases.length + ' cases with evidence', pocLinkedCases ? 'ok' : '') : tag('optional');
     view.appendChild(h('div', { class: 'steps' },
       step('1', '#/setup', 'Check Azure monitoring', 'See what Azure records for the account, and get the commands your Azure team runs to turn on request logs.', stepsDone().setup ? tag('in place', 'ok') : s.workspaceCustomerId ? tag('workspace set', 'ok') : tag('to do', 'warn'), 'monitor'),
       step('2', '#/targets', 'Connect storage targets', 'Azure Blob container (key, SAS or Entra ID, read access is enough) and optionally an on-premises path for a baseline.', az ? tag('Azure ready', 'ok') : tag('to do', 'warn'), 'storage-account'),
       step('3', '#/data', 'Choose what to read', 'Pick blobs that are already in the container, and files on the on-premises share for the baseline.', S.sel.files.size || S.sel.blobs.size ? tag((S.sel.files.size + S.sel.blobs.size) + ' selected', 'ok') : tag('none selected'), 'files'),
       step('4', '#/run', 'Run tool-driven tests', 'The tool reads the chosen files: bulk retrieval, concurrent users, throughput, latency and IOPS, plus sweeps that find the best parallelism. Run them on Azure and on the on-premises target to compare.', tag(toolRuns.length + ' run(s)', toolRuns.length ? 'ok' : ''), 'run'),
       step('5', '#/capture', appTestsTitle(), 'Your application makes the requests: tick the sub-tests (bulk upload, bulk download, bulk modify, bulk rename, bulk delete, concurrent operations, IOPS, response time, listing) and the tool captures the window from Azure\'s own records, one result per sub-test and per document operation. The recorder times user actions.', tag(caps.length + ' capture(s) \u00b7 ' + recs.length + ' session(s)', caps.length || recs.length ? 'ok' : ''), 'recorder'),
-      step('6', '#/results', 'Evidence, reports, comparison', 'Attach Azure Monitor and log evidence, export HTML/PDF reports and AI analysis packs, compare with on-premises storage.', tag(withEvidence + ' with Azure evidence', withEvidence ? 'ok' : ''), 'report')));
+      step('6', '#/results', 'Evidence, reports, comparison', 'Attach Azure Monitor and log evidence, export HTML/PDF reports and AI analysis packs, compare with on-premises storage and test whether a difference is real, present a report full screen.', tag(withEvidence + ' with Azure evidence', withEvidence ? 'ok' : ''), 'report'),
+      step('7', '#/poc', 'PoC scorecard and sign-off', 'List the acceptance test cases with their criteria, link the runs that prove each one, and export one scorecard with the evidence inside and a sign-off table.', pocStatus, 'goal')));
     const path = function (iconName, title, text, steps, items) {
       return h('div', { class: 'card path' }, h('h3', { class: 'h-ico' }, ico(iconName, 20), title), h('p', { class: 'small' }, text),
         h('div', { class: 'path-steps' }, steps), h('ul', { class: 'small' }, items.map(function (x) { return h('li', null, x); })));
@@ -1802,7 +1825,9 @@
 
   // =================================================================== Targets
   PAGES.targets = async function () {
+    const live = routeLive();
     await loadTargets();
+    if (!live()) return;
     view.appendChild(pageHead('Step 2', 'Storage targets', 'Connect the Azure Blob container the tool-driven tests read from and, only if you want to compare with today\'s storage, an on-premises folder or share. App-driven tests (step 5) need neither: they only read Azure Monitor. Read access is enough: the tool never writes to either. Secrets stay in the memory of the PowerShell process and are never written to disk or reports.', null, 'storage-account'));
     const grid = h('div', { class: 'grid g2' });
     view.appendChild(grid);
@@ -2114,9 +2139,16 @@
   }
 
   // =================================================================== Run a test
-  PAGES.run = async function () {
+  // The form of Run a test, created on first use (the page, or a saved plan loaded from the command palette).
+  function runForm() {
     if (!S.rf) S.rf = Object.assign({}, RUN_DEFAULTS, { operator: S.settings.operator || '', clientLocation: S.settings.clientLocation || '' });
+    return S.rf;
+  }
+  PAGES.run = async function () {
+    runForm();
+    const live = routeLive();
     const st = await api('GET', '/api/run/status?files=0&samples=0&log=0');
+    if (!live()) return;
     if (st.active || (st.finished && S.live && S.live.runId === st.runId && !S.live.dismissed)) { renderLive(st); return; }
     renderRunForm();
   };
@@ -2124,7 +2156,7 @@
   // Every field a test type changes is reset first, so no setting leaks from the type selected before.
   const TYPE_FIELDS = ['concurrency', 'iterations', 'rangeThresholdMiB', 'rangeParallel', 'align', 'durationSec'];
   function applyTypeDefaults(type) {
-    const rf = S.rf;
+    const rf = runForm();
     rf.type = type;
     rf.name = '';
     TYPE_FIELDS.forEach(function (k) { rf[k] = RUN_DEFAULTS[k]; });
@@ -2769,7 +2801,9 @@
   }
 
   PAGES.capture = async function () {
+    const live = routeLive();
     const st = await api('GET', '/api/capture/status');
+    if (!live()) return;
     if (st.active) { renderCaptureLive(st); return; }
     const F = S.capForm = S.capForm || capDefaults();
     if (!Array.isArray(F.subTests)) F.subTests = R.CAP_SUBS.slice();
@@ -3414,7 +3448,9 @@
 
   // =================================================================== Application recorder
   PAGES.recorder = async function () {
+    const live = routeLive();
     const st = await api('GET', '/api/recorder/status?blobs=0');
+    if (!live()) return;
     if (st.active) { renderRecorderActive(st); return; }
     const f = S.recForm = S.recForm || { name: '', testCase: 'UPLOAD', users: 1, operator: S.settings.operator || '', clientLocation: S.settings.clientLocation || '', notes: '', watch: !!S.targets.azure, prefix: '', intervalSec: 2 };
     const app = 'the application';
@@ -3610,13 +3646,7 @@
     }
     return true;
   }
-  function csvCell(v) {
-    if (v === null || v === undefined || (typeof v === 'number' && !isFinite(v))) return '';
-    let s = String(v);
-    // Spreadsheets would run a text cell that starts like a formula (CSV injection).
-    if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) s = '\'' + s;
-    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-  }
+  function csvCell(v) { return PL.csvCell(v); }
   function runsCsv(list) {
     const r3 = function (v) { return isFinite(v) ? Math.round(v * 1000) / 1000 : NaN; };
     const cols = [
@@ -3678,7 +3708,9 @@
   PAGES.results = async function (arg) {
     if (arg && arg.indexOf('compare:') === 0) return renderCompare(arg.substring(8).split(','));
     if (arg) return renderRunDetail(arg);
+    const live = routeLive();
     const runs = await loadRuns();
+    if (!live()) return;
     const chosen = S.compareSel = S.compareSel || new Set();
     const f = resFilter();
     view.appendChild(pageHead('Step 6', 'Results and reports', 'Every saved run, with its Azure evidence status. Open a run for the full report, attach Azure Monitor metrics and logs, export a self-contained HTML report or an AI analysis pack (for GitHub Copilot or Microsoft 365 Copilot), or compare runs (for example Azure vs. on-premises storage). Filter and tag runs, export the list, or chart a measure over time.', [
@@ -3778,6 +3810,7 @@
       btn('AI analysis pack', { cls: 'sm', icon: 'spark', title: AIPACK_TIP, onclick: function () { aiPackDialog(id, bundle); } }),
       btn('Open report', { cls: 'sm', icon: 'ext', onclick: function () { window.open('/report/' + encodeURIComponent(id) + '?t=' + TOKEN, '_blank', 'noopener'); } }),
       btn('Print / PDF', { cls: 'sm', icon: 'print', onclick: function () { window.print(); } }),
+      presentBtn(host),
       btn('Notes & verdict', { cls: 'sm', onclick: function () { editNotes(id, bundle.notes); } }));
     const ctx = {
       toolbar: toolbar, settings: Object.assign({}, S.settings, { account: run.target && run.target.accountName }),
@@ -3972,7 +4005,8 @@
     const toolbar = h('div', { class: 'rpt-toolbar' },
       h('a', { class: 'btn sm', href: '#/results' }, '\u2190 All results'), h('span', { class: 'grow' }),
       btn('Export HTML report', { cls: 'sm primary', icon: 'download', onclick: async function () { const html = await apiText('POST', '/api/compare/report', { ids: ids }); PL.download('Azure-Storage-Performance-Comparison.html', html, 'text/html'); } }),
-      btn('Print / PDF', { cls: 'sm', icon: 'print', onclick: function () { window.print(); } }));
+      btn('Print / PDF', { cls: 'sm', icon: 'print', onclick: function () { window.print(); } }),
+      presentBtn(host));
     PL.clear(host);
     R.renderCompare(host, bundles, { toolbar: toolbar, generatedUtc: new Date().toISOString(), data: { toolVersion: S.engine.version } });
   }
@@ -4079,7 +4113,9 @@
 
   PAGES.poc = async function (arg) {
     S.pocCache = {};
+    const live = routeLive();
     const got = await Promise.all([api('GET', '/api/poc'), loadRuns()]);
+    if (!live()) return;
     S.poc = got[0] && Array.isArray(got[0].cases) ? got[0] : null;
     const runs = got[1], scorecard = arg === 'scorecard' && S.poc;
     if (!scorecard) view.appendChild(pageHead('Step 7', 'PoC scorecard', 'The acceptance test cases of the proof of concept, the runs that prove each one, and the sign-off. Every case is evaluated from its runs\' own data (the figures their reports show), and the scorecard exports as one self-contained HTML file with the evidence inside.',
@@ -4095,11 +4131,12 @@
     PL.clear(host);
     if (scorecard) {
       const trail = await api('GET', '/api/audit?limit=5000').catch(function () { return { entries: [] }; });
+      const rh = h('div', { class: 'report-host' });
       const toolbar = h('div', { class: 'rpt-toolbar' },
         h('a', { class: 'btn sm', href: '#/poc' }, '\u2190 Plan and evidence'), h('span', { class: 'grow' }),
         btn('Export scorecard', { cls: 'sm primary', icon: 'download', onclick: pocExport }),
-        btn('Print / PDF', { cls: 'sm', icon: 'print', onclick: function () { window.print(); } }));
-      const rh = h('div', { class: 'report-host' });
+        btn('Print / PDF', { cls: 'sm', icon: 'print', onclick: function () { window.print(); } }),
+        presentBtn(rh));
       host.appendChild(rh);
       R.renderScorecard(rh, S.poc, S.pocCache, { toolbar: toolbar, generatedUtc: new Date().toISOString(), data: { toolVersion: S.engine.version, audit: trail.entries || [] } });
       return;
@@ -4472,6 +4509,8 @@
         ['Why is the first request slower?', 'It also pays for the DNS lookup, the TCP connection and the TLS handshake. Bulk and throughput tests open their connections before the measurement window, so this cost is not counted, and the network path check reports each part separately. It matters for applications that open a new connection for every request.'],
         ['What does "verified" mean in a report?', 'Integrity verified: every download was hashed with SHA-256 and matched the sha256 metadata stored on the blob. Fingerprint verified: the data inside the report has the same SHA-256 as when the run was saved, so the figures were not changed after the test.'],
         ['How many times should I repeat a test?', 'At least three iterations. The report shows the variation between them (CV): up to 10 % is stable, up to 20 % reasonably stable; above that, repeat at another time before drawing conclusions.'],
+        ['Is a difference between two runs real?', 'A comparison report tests it in Is the difference real?: the throughput of the repeats with Welch\'s t-test on their logarithms, and the time per file or request with the Mann-Whitney U test and the Hodges-Lehmann ratio, each with a 95% confidence interval and a p-value. A difference is confirmed when the interval leaves out 1.00x (no change) and p is below 0.05. It needs at least two repeats a side for throughput (three or more narrow the interval) and 8 files or requests a side for times; otherwise the verdict says too few repeats. The distribution chart shows the time of every file in each run.'],
+        ['Can I show a report in a meeting?', 'Yes. Present (or the P key) shows a report, a comparison or the PoC scorecard full screen, one section per slide: arrows move, G shows all slides, F switches full screen and Esc goes back. Exported HTML reports have the same Present button. Ctrl+K opens the command palette to jump to any page, run, tag, saved plan or setting.'],
         ['Standard or premium storage account?', 'Premium block blob accounts give lower and more consistent latency and more small operations per second, at a higher price per GB stored. Standard general-purpose v2 accounts are usually enough for bulk throughput. If small files matter, run the Latency and IOPS tests against both.'],
         ['Will the storage account cope with production load?', 'The readiness card of each report compares the busiest second of the test, and the busiest Azure Monitor minute of the account, with Azure\'s published scalability targets for the account\'s type and region (for a standard account, for example 20,000 or 40,000 requests per second), and the busiest blob with the 3,000 requests per second of a single block blob. Set the expected production load (for example 5 times the test) in Settings > Planning & targets: below 50% of a target is comfortable, 50 to 80% needs watching, above 80% is at risk. Premium block blob accounts have no fixed published target. The card also checks the account\'s configuration: kind, redundancy, minimum TLS, network access and shared key access.'],
         ['How steady was the result?', 'Tests that measure for a minute or more get a Stability over time card: the throughput or request rate of each slice of the test, how much the slices vary (CV), the slowest slice, whether the rate drifted down from the first to the last third, and the share of time at or above the target. Steady paths vary little; a dropping or jumpy rate points at a shared link, throttling or a busy client.']
@@ -4512,12 +4551,142 @@
         h('li', null, 'No telemetry: nothing about you, your data or your tests is sent to the developer or to anyone else.')))));
   };
 
+  // =================================================================== command palette (Ctrl+K)
+  // Go to any page, setting, run, tag or saved plan, or start an action, by typing a few letters of it.
+  const PALETTE_GROUPS = ['Actions', 'Go to', 'Settings', 'Runs', 'Tags', 'Saved plans'];
+  function paletteItems() {
+    const items = [];
+    const add = function (group, title, hint, iconName, run, keys) { items.push({ group: group, title: title, hint: hint || '', icon: iconName, run: run, keys: keys || '' }); };
+    const doc = view.querySelector('.report-host .rpt');
+    if (doc) add('Actions', 'Present this report', 'Full screen, one section at a time, for a meeting (P)', 'report', function () { R.present(doc, { fullscreen: true }); }, 'slides presentation meeting full screen');
+    const runs = S.runs || [];
+    if (runs.length) {
+      const x = runs[0].summary;
+      add('Actions', 'Open the latest report', x.name + ' \u00b7 ' + PL.local(x.startUtc), 'report', function () { location.hash = '#/results/' + encodeURIComponent(x.runId); }, 'newest last recent');
+    }
+    add('Actions', 'Start a tool-driven test', 'Run a test (step 4)', 'run', function () { location.hash = '#/run'; }, 'new test start bulk throughput latency iops sweep');
+    add('Actions', 'Start an app-driven test', 'Activity capture of your application (step 5)', 'recorder', function () { location.hash = '#/capture'; }, 'capture live window application');
+    add('Go to', 'Download test', 'Quick test: pick blobs and watch the speed', 'transfer', function () { location.hash = '#/transfer'; });
+    add('Go to', 'Overview', 'The evaluation workflow, its steps and recent runs', 'overview', function () { location.hash = '#/overview'; }, 'home start');
+    add('Go to', '1 \u00b7 Azure monitoring set-up', 'What Azure records for the account, read-only', 'monitor', function () { location.hash = '#/setup'; }, 'diagnostic settings log analytics workspace metrics');
+    add('Go to', '2 \u00b7 Storage targets', 'The Azure container and the on-premises baseline', 'storage-account', function () { location.hash = '#/targets'; }, 'connect entra sas key share folder');
+    add('Go to', '3 \u00b7 Test files', 'Blobs and files the tests read', 'files', function () { location.hash = '#/data'; }, 'blobs select');
+    add('Go to', '4 \u00b7 Run a test', 'Tool-driven tests, presets and saved plans', 'run', function () { location.hash = '#/run'; });
+    add('Go to', '5 \u00b7 App-driven tests', 'Activity capture: your application makes the requests', 'recorder', function () { location.hash = '#/capture'; }, 'capture');
+    add('Go to', 'Application recorder', 'Time user actions in the application', 'recorder', function () { location.hash = '#/recorder'; });
+    add('Go to', '6 \u00b7 Results & reports', 'Search, tag, compare and export runs', 'report', function () { location.hash = '#/results'; }, 'history compare csv trend');
+    add('Go to', '7 \u00b7 PoC scorecard', 'Acceptance test cases, evidence and sign-off', 'goal', function () { location.hash = '#/poc'; }, 'proof of concept acceptance');
+    if (S.poc) add('Go to', 'PoC scorecard: export and sign-off', 'The scorecard tab: every case, its evidence and the sign-off table', 'goal', function () { location.hash = '#/poc/scorecard'; }, 'scorecard sign-off export');
+    add('Go to', 'About', 'Read-only design, disclaimer, security and privacy', 'info', function () { location.hash = '#/about'; }, 'help faq disclaimer');
+    add('Settings', 'Settings: engagement', 'Customer, application, project, operator', 'tune', function () { openSettings('engagement'); }, 'customer project name');
+    add('Settings', 'Settings: planning and targets', 'Link speed, data to move, production load, acceptance targets', 'tune', function () { openSettings('planning'); }, 'targets link migrate tb load');
+    add('Settings', 'Settings: display and sign-in', 'Time zone, Microsoft Entra tenant, stop the server', 'tune', function () { openSettings('general'); }, 'time zone tenant');
+    add('Settings', 'Settings: activity log', 'Every action of the tool, with the Windows user', 'tune', function () { openSettings('activity'); }, 'audit log');
+    const tags = {};
+    runs.forEach(function (r) {
+      const x = r.summary, nt = r.notes || {};
+      (nt.tags || []).forEach(function (t) { tags[t] = (tags[t] || 0) + 1; });
+      add('Runs', x.name || x.runId, R.tcInfo(x).title + ' \u00b7 ' + PL.local(x.startUtc) + (runMeasured(x) ? ' \u00b7 ' + runMeasured(x) : ''), x.kind === 'capture' || x.kind === 'recorder' ? 'recorder' : x.target && x.target.kind === 'fs' ? 'file-share' : 'report',
+        function () { location.hash = '#/results/' + encodeURIComponent(x.runId); }, [x.runId, (nt.tags || []).join(' '), nt.verdict || '', runTargetText(x)].join(' '));
+    });
+    Object.keys(tags).sort().forEach(function (t) {
+      add('Tags', 'Runs tagged ' + t, PL.int(tags[t]) + ' run' + (tags[t] === 1 ? '' : 's') + ' on Results & reports', 'report', function () { const f = resFilter(); f.tag = t; try { sessionStorage.setItem(RES_KEY, JSON.stringify(f)); } catch (e) { } location.hash = '#/results'; if (S.page === 'results') route(); }, t);
+    });
+    (S.plans || []).forEach(function (p) {
+      add('Saved plans', 'Load plan: ' + p.name, R.tcInfo({ testCase: p.testCase, plan: { readOnly: true } }).title + ' \u00b7 ' + PL.int(p.items) + ' item(s)', 'run', async function () {
+        const doc2 = await api('GET', '/api/plans/' + encodeURIComponent(p.slug));
+        planToForm(doc2.plan);
+        toast('Plan "' + doc2.name + '" loaded on Run a test', 'ok');
+        if (S.page === 'run') route(); else location.hash = '#/run';
+      }, p.slug);
+    });
+    return items;
+  }
+  // Every word must appear in the item; the title counts most, a match at the start of a word more than one inside it. A
+  // step number in front of a title ("7 \u00b7 PoC scorecard") does not hide the start of the name behind it.
+  function paletteScore(it, words) {
+    const full = it.title.toLowerCase(), bare = full.replace(/^\d+ \u00b7 /, ''), rest = (it.hint + ' ' + it.keys + ' ' + it.group).toLowerCase();
+    const inTitle = function (t, w) {
+      const i = t.indexOf(w);
+      return i === 0 ? 60 : i > 0 && /[\s\u00b7:(/-]/.test(t.charAt(i - 1)) ? 45 : i > 0 ? 25 : -1;
+    };
+    let score = 0;
+    for (const w of words) {
+      let best = Math.max(inTitle(bare, w), inTitle(full, w));
+      if (best < 0) best = rest.indexOf(w) >= 0 ? 10 : -1;
+      if (best < 0) return -1;
+      score += best;
+    }
+    return score - PALETTE_GROUPS.indexOf(it.group);
+  }
+  function openPalette() {
+    if (document.querySelector('.cmdk-back') || R._show) return;
+    if (!S.plans) api('GET', '/api/plans').then(function (p) { S.plans = p; }).catch(function () { });
+    const all = paletteItems();
+    const back = h('div', { class: 'cmdk-back' });
+    const input = h('input', { type: 'text', class: 'cmdk-in', placeholder: 'Go to a page, run, tag, plan or setting\u2026', 'aria-label': 'Search pages, runs, plans and settings', autocomplete: 'off', spellcheck: 'false', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'cmdk-list', 'aria-autocomplete': 'list' });
+    const list = h('div', { class: 'cmdk-list', id: 'cmdk-list', role: 'listbox' });
+    const box = h('div', { class: 'cmdk', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Command palette' },
+      h('div', { class: 'cmdk-h' }, icon('search'), input, h('kbd', null, 'Esc')), list,
+      h('div', { class: 'cmdk-foot' }, h('span', null, h('kbd', null, '\u2191'), h('kbd', null, '\u2193'), ' move'), h('span', null, h('kbd', null, 'Enter'), ' open'),
+        h('span', { class: 'grow' }), h('span', null, h('kbd', null, 'Ctrl'), h('kbd', null, 'K'), ' this palette \u00b7 ', h('kbd', null, 'P'), ' present a report')));
+    back.appendChild(box);
+    let shown = [], cur = 0;
+    const close = function () { back.remove(); document.removeEventListener('keydown', onKey, true); };
+    const pick = function (it) { close(); Promise.resolve(it.run()).catch(function (e) { toast(e.message || String(e), 'bad'); }); };
+    const draw = function () {
+      const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+      if (!words.length) shown = all.filter(function (it) { return it.group !== 'Tags' && it.group !== 'Saved plans'; }).filter(function (it, i, arr) { return it.group !== 'Runs' || arr.filter(function (y) { return y.group === 'Runs'; }).indexOf(it) < 6; });
+      else shown = all.map(function (it) { return { it: it, s: paletteScore(it, words) }; }).filter(function (x) { return x.s >= 0; }).sort(function (a, b) { return b.s - a.s; }).slice(0, 40).map(function (x) { return x.it; });
+      if (!words.length) shown.sort(function (a, b) { return PALETTE_GROUPS.indexOf(a.group) - PALETTE_GROUPS.indexOf(b.group); });
+      cur = Math.min(cur, Math.max(0, shown.length - 1));
+      PL.clear(list);
+      if (!shown.length) { list.appendChild(h('div', { class: 'cmdk-empty' }, 'Nothing matches "' + input.value + '".')); return; }
+      let group = '';
+      shown.forEach(function (it, i) {
+        if (!words.length && it.group !== group) { group = it.group; list.appendChild(h('div', { class: 'cmdk-g', role: 'presentation' }, group)); }
+        const row = h('div', { class: 'cmdk-i' + (i === cur ? ' cur' : ''), role: 'option', id: 'cmdk-o' + i, 'aria-selected': i === cur ? 'true' : 'false' },
+          h('span', { class: 'cmdk-ico' }, ico(it.icon, 18)), h('span', { class: 'cmdk-t' }, h('b', null, it.title), it.hint ? h('small', null, it.hint) : null),
+          words.length ? h('span', { class: 'cmdk-tag' }, it.group) : null);
+        row.addEventListener('mousemove', function () { if (cur !== i) { cur = i; mark(); } });
+        row.addEventListener('click', function () { pick(it); });
+        list.appendChild(row);
+      });
+      mark();
+    };
+    const mark = function () {
+      list.querySelectorAll('.cmdk-i').forEach(function (r, i) { r.classList.toggle('cur', i === cur); r.setAttribute('aria-selected', i === cur ? 'true' : 'false'); });
+      input.setAttribute('aria-activedescendant', shown.length ? 'cmdk-o' + cur : '');
+      const r = list.querySelector('.cmdk-i.cur');
+      if (r) r.scrollIntoView({ block: 'nearest' });
+    };
+    const onKey = function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); cur = Math.min(shown.length - 1, cur + 1); mark(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); cur = Math.max(0, cur - 1); mark(); }
+      else if (e.key === 'Enter') { e.preventDefault(); if (shown[cur]) pick(shown[cur]); }
+    };
+    input.addEventListener('input', function () { cur = 0; draw(); });
+    back.addEventListener('mousedown', function (e) { if (e.target === back) close(); });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(back);
+    draw();
+    input.focus();
+  }
+
   // =================================================================== boot
   async function boot() {
     restoreSel();
     collectRestore();
     document.getElementById('btn-settings').addEventListener('click', function () { openSettings(); });
     document.getElementById('customer-pill').addEventListener('click', function () { openSettings('engagement'); });
+    const pal = document.getElementById('btn-palette');
+    if (pal) pal.addEventListener('click', openPalette);
+    document.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); openPalette(); return; }
+      if (document.querySelector('.cmdk-back') || !document.getElementById('modal').hidden) return;
+      R.presentKey(e, function () { return view.querySelector('.report-host .rpt'); });
+    });
     try {
       const results = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/host'), api('GET', '/api/engine'), api('GET', '/api/targets')]);
       S.settings = results[0] || {}; S.host = results[1] || {}; S.engine = results[2] || {}; S.targets = results[3] || {};

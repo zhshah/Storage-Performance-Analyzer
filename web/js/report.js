@@ -68,7 +68,9 @@
   R.ico = ico;
   function chart(fn, opts, cls) {
     const el = h('div', { class: 'rpt-chart ' + (cls || '') });
-    R._charts.push(function () { fn(el, opts); });
+    const draw = function () { fn(el, opts); };
+    draw.el = el;
+    R._charts.push(draw);
     return el;
   }
   function section(num, title, sub, iconName) {
@@ -119,6 +121,12 @@
     return PL.num(v, a >= 100 ? 0 : a >= 10 ? 1 : a >= 0.1 ? 2 : 3);
   }
   function msAxis(v, dec) { return PL.num(v, dec !== undefined ? dec : (Math.abs(v) >= 10 ? 0 : 1)) + ' ms'; }
+  // Tick labels of a time axis: "500 ms", "1 s", "1.5 s", then minutes.
+  function msTick(v) {
+    if (v < 1000) return PL.num(v, v < 10 && Math.abs(v - Math.round(v)) > 1e-9 ? 1 : 0) + ' ms';
+    if (v < 60000) { const sec = v / 1000; return PL.num(sec, Math.abs(sec - Math.round(sec)) < 1e-9 ? 0 : 1) + ' s'; }
+    return PL.ms(v);
+  }
   function tlsLabel(s) {
     if (!s) return '';
     const m = /^Tls(1(\d))?$/i.exec(String(s));
@@ -726,6 +734,329 @@
     return sec;
   }
 
+  // ---------------------------------------------------------------- statistics for comparisons
+  // Pure, deterministic functions (no resampling), so a report shows the same figures every time it opens.
+  const ST = R.stats = {};
+  // ln(Gamma(x)), Lanczos approximation (g = 7, 9 terms): about 15 significant digits.
+  function lgamma(x) {
+    const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+    if (x < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * x)) - lgamma(1 - x);
+    x -= 1;
+    let a = c[0];
+    const t = x + 7.5;
+    for (let i = 1; i < 9; i++) a += c[i] / (x + i);
+    return 0.5 * Math.log(2 * Math.PI) + (x + 0.5) * Math.log(t) - t + Math.log(a);
+  }
+  // The continued fraction of the incomplete beta function (modified Lentz).
+  function betacf(a, b, x) {
+    const TINY = 1e-300;
+    const qab = a + b, qap = a + 1, qam = a - 1;
+    let c = 1, d = 1 - qab * x / qap;
+    if (Math.abs(d) < TINY) d = TINY;
+    d = 1 / d;
+    let hh = d;
+    for (let m = 1; m <= 400; m++) {
+      const m2 = 2 * m;
+      let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+      d = 1 + aa * d; if (Math.abs(d) < TINY) d = TINY;
+      c = 1 + aa / c; if (Math.abs(c) < TINY) c = TINY;
+      d = 1 / d; hh *= d * c;
+      aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+      d = 1 + aa * d; if (Math.abs(d) < TINY) d = TINY;
+      c = 1 + aa / c; if (Math.abs(c) < TINY) c = TINY;
+      d = 1 / d;
+      const del = d * c;
+      hh *= del;
+      if (Math.abs(del - 1) < 3e-15) break;
+    }
+    return hh;
+  }
+  // The regularized incomplete beta function I_x(a, b).
+  ST.ibeta = function (x, a, b) {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    const bt = Math.exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+    return x < (a + 1) / (a + b + 2) ? bt * betacf(a, b, x) / a : 1 - bt * betacf(b, a, 1 - x) / b;
+  };
+  // Student's t: the two-sided p-value of t with df degrees of freedom, and the t value of a two-sided probability.
+  ST.tP = function (t, df) { return ST.ibeta(df / (df + t * t), df / 2, 0.5); };
+  ST.tQ = function (p, df) {
+    let lo = 0, hi = 1e4;
+    for (let i = 0; i < 120; i++) { const mid = (lo + hi) / 2; if (ST.tP(mid, df) > p) lo = mid; else hi = mid; }
+    return (lo + hi) / 2;
+  };
+  // The two-sided p-value of a standard normal z (complementary error function, relative error below 1.2e-7).
+  ST.normP = function (z) {
+    const x = Math.abs(z) / Math.SQRT2, t = 1 / (1 + 0.5 * x);
+    return t * Math.exp(-x * x - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
+  };
+  function meanOf(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return s / a.length; }
+  function varOf(a, m) { let s = 0; for (let i = 0; i < a.length; i++) s += (a[i] - m) * (a[i] - m); return a.length > 1 ? s / (a.length - 1) : 0; }
+  // Welch's t-test on the logarithms of two samples of a rate (for example the throughput of each repeat): the ratio of
+  // the geometric means of b over a, its 95% confidence interval and the two-sided p-value. Null below two values a side.
+  ST.welchLog = function (a, b) {
+    const pos = function (v) { return v > 0 && isFinite(v); };
+    a = (a || []).filter(pos); b = (b || []).filter(pos);
+    if (a.length < 2 || b.length < 2) return null;
+    const la = a.map(Math.log), lb = b.map(Math.log);
+    const ma = meanOf(la), mb = meanOf(lb), va = varOf(la, ma), vb = varOf(lb, mb);
+    const na = la.length, nb = lb.length, diff = mb - ma, se2 = va / na + vb / nb;
+    const cv = function (x) { const m = meanOf(x); return m > 0 ? 100 * Math.sqrt(varOf(x, m)) / m : NaN; };
+    const out = { ratio: Math.exp(diff), na: na, nb: nb, cvA: cv(a), cvB: cv(b), meanA: meanOf(a), meanB: meanOf(b) };
+    if (!(se2 > 0)) return Object.assign(out, { degenerate: true, lo: out.ratio, hi: out.ratio, p: NaN, df: na + nb - 2 });
+    const se = Math.sqrt(se2);
+    const df = se2 * se2 / ((va / na) * (va / na) / (na - 1) + (vb / nb) * (vb / nb) / (nb - 1));
+    const q = ST.tQ(0.05, df);
+    return Object.assign(out, { t: diff / se, df: df, p: ST.tP(Math.abs(diff / se), df), lo: Math.exp(diff - q * se), hi: Math.exp(diff + q * se) });
+  };
+  // Mann-Whitney U test of b against a (normal approximation with the tie and continuity corrections; it needs about 8
+  // values a side) and the share of pairs in which b's value is lower, ties counting half: for times, how often b was faster.
+  ST.mannWhitney = function (a, b) {
+    const na = a.length, nb = b.length, n = na + nb;
+    if (na < 1 || nb < 1) return null;
+    const all = [];
+    a.forEach(function (v) { all.push([v, 0]); });
+    b.forEach(function (v) { all.push([v, 1]); });
+    all.sort(function (x, y) { return x[0] - y[0]; });
+    let rankB = 0, ties = 0;
+    for (let i = 0; i < n;) {
+      let j = i;
+      while (j + 1 < n && all[j + 1][0] === all[i][0]) j++;
+      const r = (i + j) / 2 + 1, cnt = j - i + 1;
+      if (cnt > 1) ties += cnt * cnt * cnt - cnt;
+      for (let k = i; k <= j; k++) if (all[k][1] === 1) rankB += r;
+      i = j + 1;
+    }
+    const uB = rankB - nb * (nb + 1) / 2, mu = na * nb / 2;
+    const sd = Math.sqrt(na * nb / 12 * ((n + 1) - (n > 1 ? ties / (n * (n - 1)) : 0)));
+    const z = sd > 0 ? Math.max(0, Math.abs(uB - mu) - 0.5) / sd : 0;
+    return { u: uB, z: z, p: sd > 0 ? Math.min(1, ST.normP(z)) : 1, lowerShare: 1 - uB / (na * nb), na: na, nb: nb };
+  };
+  // The Hodges-Lehmann estimate of the ratio b over a (the median of the ratios of every pair of a value of a and a value
+  // of b) and its distribution-free 95% interval, the one that goes with the Mann-Whitney test (order statistics of the
+  // pairwise log ratios, normal approximation). Samples above 800 values are reduced to 800 at evenly spaced ranks.
+  ST.hlRatio = function (a, b) {
+    const CAP = 800;
+    const prep = function (arr) {
+      const s = Float64Array.from(arr.filter(function (v) { return v > 0 && isFinite(v); })).sort();
+      const t = s.length > CAP ? Float64Array.from({ length: CAP }, function (_, i) { return s[Math.round(i * (s.length - 1) / (CAP - 1))]; }) : s;
+      return t.map(Math.log);
+    };
+    const la = prep(a), lb = prep(b), na = la.length, nb = lb.length, N = na * nb;
+    if (na < 2 || nb < 2) return null;
+    const dd = new Float64Array(N);
+    for (let i = 0, k = 0; i < na; i++) for (let j = 0; j < nb; j++) dd[k++] = lb[j] - la[i];
+    dd.sort();
+    const mid = N % 2 ? dd[(N - 1) / 2] : (dd[N / 2 - 1] + dd[N / 2]) / 2;
+    const c = Math.floor(N / 2 - 1.959963984540054 * Math.sqrt(na * nb * (na + nb + 1) / 12));
+    if (c < 1) return { ratio: Math.exp(mid), lo: NaN, hi: NaN };
+    return { ratio: Math.exp(mid), lo: Math.exp(dd[c - 1]), hi: Math.exp(dd[N - c]) };
+  };
+  // The verdict uses the exact p, so a p just below 0.05 is never printed as "0.05": it gets more decimals (at most 4) and,
+  // closer still, reads "0.0499".
+  ST.pText = function (p) {
+    if (!isFinite(p)) return '-';
+    if (p < 0.001) return 'p < 0.001';
+    let dec = p < 0.01 ? 3 : 2;
+    while (p < 0.05 && dec < 4 && Number(p.toFixed(dec)) >= 0.05) dec++;
+    if (p < 0.05 && Number(p.toFixed(dec)) >= 0.05) return 'p = ' + PL.num(0.0499, 4);
+    return 'p = ' + PL.num(p, dec);
+  };
+  // A ratio with the precision it needs: 312x, 15.2x, 1.88x, 0.0037x.
+  ST.ratioText = function (r) {
+    if (!(r > 0) || !isFinite(r)) return '-';
+    if (r >= 100) return PL.num(r, 0) + 'x';
+    if (r >= 10) return PL.num(r, 1) + 'x';
+    if (r >= 0.1) return PL.num(r, 2) + 'x';
+    return Number(r.toPrecision(2)) + 'x';
+  };
+  // An end of a 95% interval: as ratioText, with the decimals it needs so that a bound just past 1.00x (the verdict's line)
+  // never reads "1.00x".
+  ST.ciText = function (r) {
+    if (r > 0.995 && r < 1.005 && r !== 1) {
+      for (let dec = 3; dec <= 6; dec++) if (Number(r.toFixed(dec)) !== 1) return PL.num(r, dec) + 'x';
+    }
+    return ST.ratioText(r);
+  };
+  function ciRange(lo, hi) { return ST.ciText(lo) + ' to ' + ST.ciText(hi); }
+  // A rate against the baseline's: "1.88x", or for a small fraction "0.37% of".
+  function rateOf(r) { return r >= 0.1 ? ST.ratioText(r) : PL.pct(100 * r, r >= 0.01 ? 1 : 2) + ' of'; }
+  // A time against the baseline's: "47% shorter than", "20% longer than", "312 times as long as" the baseline's time.
+  function timeChange(r) {
+    if (r < 1) return r >= 0.1 ? PL.pct(100 - 100 * r, 0) + ' shorter than in the baseline' : 'only ' + ST.ratioText(r) + ' the baseline\'s time';
+    return r < 2 ? PL.pct(100 * r - 100, 0) + ' longer than in the baseline' : PL.num(r, r >= 10 ? 0 : 1) + ' times as long as in the baseline';
+  }
+  // Who was faster in more pairs of times: "faster in 73% of pairs", or "slower in 100% of pairs".
+  function pairsText(share) { return share >= 0.5 ? 'faster in ' + PL.pct(100 * share, 0) + ' of pairs' : 'slower in ' + PL.pct(100 - 100 * share, 0) + ' of pairs'; }
+
+  // The samples a comparison tests: the time of every successful file, or of every successful request of one operation.
+  function cmpFileTimes(x) { return x.d.files.filter(function (f) { return f.ok && f.ms > 0; }).map(function (f) { return f.ms; }); }
+  function cmpOpTimes(x, op) { return (x.d.opsByType[op] || []).filter(function (o) { return o.status >= 200 && o.status < 300 && o.ms > 0; }).map(function (o) { return o.ms; }); }
+
+  // "Is the difference real?" for each run against the baseline. The throughput (operations per second for IOPS tests) of
+  // the repeats is tested with Welch's t-test on the logarithms; the time per file, or per request of each operation, with
+  // the Mann-Whitney U test and the Hodges-Lehmann interval of the ratio of the times. A difference counts as real when p is
+  // below 0.05 and the interval leaves out 1 (no change).
+  function compareStats(runs) {
+    const base = runs[0], rows = [];
+    if (!base || base.d.capture) return { rows: rows, baseCapture: !!(base && base.d.capture) };
+    const repeats = function (x, key) { return sweepInfo(x.run, x.d) ? null : (x.d.stats.iterations || []).map(function (it) { return it[key]; }); };
+    const timeRow = function (i, measure, op, a, b) {
+      const row = { run: i, kind: 'time', measure: measure, op: op, unit: op ? 'requests' : 'files', a: a, b: b, da: PL.dist(a), db: PL.dist(b) };
+      if (a.length < 8 || b.length < 8) { row.few = true; return row; }
+      row.mw = ST.mannWhitney(a, b);
+      row.hl = ST.hlRatio(a, b);
+      row.ratio = row.hl ? row.hl.ratio : row.db.p50 / row.da.p50;
+      row.ci = row.hl && isFinite(row.hl.lo) ? { lo: row.hl.lo, hi: row.hl.hi } : null;
+      row.real = !!(row.mw && row.ci && row.mw.p < 0.05 && (row.ci.lo > 1 || row.ci.hi < 1));
+      row.better = row.ratio < 1;
+      return row;
+    };
+    runs.forEach(function (x, i) {
+      if (!i) return;
+      if (x.d.capture) { rows.push({ run: i, kind: 'na', measure: 'Every measure', why: 'An app-driven capture is one window of the application\'s activity: it has no repeats to test against the baseline.' }); return; }
+      if (x.run.mode !== base.run.mode) { rows.push({ run: i, kind: 'na', measure: 'Every measure', why: 'A different kind of test than the baseline (' + tcInfo(x.run).title + ' against ' + tcInfo(base.run).title + ').' }); return; }
+      if (x.run.mode === 'files' || x.run.mode === 'iops') {
+        const key = x.run.mode === 'files' ? 'mibps' : 'opsPerSec';
+        const a = repeats(base, key), b = repeats(x, key);
+        const w = a && b ? ST.welchLog(a, b) : null;
+        rows.push({ run: i, kind: 'rate', measure: x.run.mode === 'files' ? 'Throughput of the repeats' : 'Operations per second of the repeats', key: key, a: a || [], b: b || [], w: w, sweep: !a || !b,
+          real: !!(w && !w.degenerate && w.p < 0.05 && (w.lo > 1 || w.hi < 1)), better: !!(w && w.ratio > 1) });
+      }
+      if (x.run.mode === 'files') rows.push(timeRow(i, 'Time per file', null, cmpFileTimes(base), cmpFileTimes(x)));
+      else {
+        const ops = Object.keys(base.d.opsByType).filter(function (op) { return cmpOpTimes(base, op).length && cmpOpTimes(x, op).length; })
+          .sort(function (p, q) { return cmpOpTimes(base, q).length - cmpOpTimes(base, p).length; }).slice(0, 3);
+        ops.forEach(function (op) { rows.push(timeRow(i, opLabel(op) + ' time', op, cmpOpTimes(base, op), cmpOpTimes(x, op))); });
+      }
+    });
+    return { rows: rows };
+  }
+  R.compareStats = compareStats;
+
+  // One sentence per test, for "What this means" and the findings of the section.
+  function statSentence(row, runs) {
+    const who = 'Run ' + (row.run + 1);
+    if (row.kind === 'na') return ['info', who + ': ' + row.why];
+    if (row.kind === 'rate') {
+      const what = row.key === 'mibps' ? 'throughput' : 'operations per second';
+      if (row.sweep) return ['info', who + ': a sweep repeats the workload with different settings, so its repeats cannot be tested against the baseline\'s.'];
+      if (!row.w) { const one = row.a.length < 2; const n = one ? row.a.length : row.b.length; return ['info', who + ': run each side at least 3 times (Iterations) to test whether the ' + what + ' difference is larger than normal variation; ' + (one ? 'the baseline' : who) + ' has ' + n + ' repeat' + (n === 1 ? '' : 's') + '.']; }
+      if (row.w.degenerate) return ['info', who + ': the repeats did not vary at all, so no interval can be computed.'];
+      const ci = ciRange(row.w.lo, row.w.hi);
+      if (row.real) return [row.better ? 'ok' : 'warn', 'Statistically clear: across ' + row.w.na + ' and ' + row.w.nb + ' repeats, ' + who + '\'s ' + what + ' was ' + rateOf(row.w.ratio) + ' the baseline\'s (95% confidence interval ' + ci + ', ' + ST.pText(row.w.p) + '), so the difference is not chance.'];
+      return ['info', 'Not statistically clear: ' + who + '\'s ' + what + ' is ' + rateOf(row.w.ratio) + ' the baseline\'s, but the repeats vary too much (CV ' + PL.pct(row.w.cvA, 0) + ' and ' + PL.pct(row.w.cvB, 0) + ') to tell this from chance (95% confidence interval ' + ci + ', ' + ST.pText(row.w.p) + '). Repeat both runs, more times or at a quieter moment.'];
+    }
+    if (row.few) return ['info', who + ': ' + row.measure.toLowerCase() + ' needs at least 8 ' + row.unit + ' a side to be tested (' + row.a.length + ' and ' + row.b.length + ').'];
+    const ci = row.ci ? ciRange(row.ci.lo, row.ci.hi) : '-';
+    const typical = 'typical ' + PL.ms(row.db.p50) + ' against ' + PL.ms(row.da.p50);
+    const item = row.op ? 'request' : 'file';
+    if (row.real) return [row.better ? 'ok' : 'warn', who + ': ' + row.measure.toLowerCase() + ' was about ' + timeChange(row.ratio) + ' (' + typical + '; 95% interval ' + ci + ' of the baseline\'s time, ' + ST.pText(row.mw.p) + '): a real difference. ' + (row.mw.lowerShare >= 0.5 ? who + '\'s ' + item + ' was the faster one in ' + PL.pct(100 * row.mw.lowerShare, 0) : 'The baseline\'s ' + item + ' was the faster one in ' + PL.pct(100 - 100 * row.mw.lowerShare, 0)) + ' of all pairs.'];
+    return ['info', who + ': ' + row.measure.toLowerCase() + ' was about ' + timeChange(row.ratio) + ' (' + typical + '), within normal variation (' + ST.pText(row.mw ? row.mw.p : NaN) + ', 95% interval ' + ci + ' of the baseline\'s time).'];
+  }
+
+  // The section: a table of the tests, what each one means, and every file or request time of each run as a distribution.
+  function statsSection(runs, CS) {
+    const sec = section('', 'Is the difference real?', 'A difference between two runs can come from the change you made, or only from normal variation: other traffic on the link, a busy moment in the network or in Azure. These tests show how sure the comparison is. A difference counts as real when its 95% confidence interval leaves out "no change" (1.00x) and p is below 0.05: a difference this large would then appear by chance less than once in 20 repeats of the same set-up.', 'stability');
+    if (CS.baseCapture) { sec.appendChild(note('The baseline is an app-driven capture: one window of the application\'s activity, with no repeats to test. Compare repeated captures by their sub-test results, or use a tool-driven run as the baseline.', 'info')); return sec; }
+    if (!CS.rows.length) { sec.appendChild(note('Nothing to test: the runs have no repeats or request times in common.', 'info')); return sec; }
+    const many = runs.length > 2;
+    const verdict = function (row) {
+      if (row.kind === 'na' || row.sweep) return badge('not applicable', '');
+      if ((row.kind === 'rate' && (!row.w || row.w.degenerate)) || row.few) return badge('too few repeats', 'warn');
+      if (!row.real) return badge('not confirmed', 'info');
+      return badge(row.better ? 'faster, confirmed' : 'slower, confirmed', row.better ? 'ok' : 'bad');
+    };
+    const val = function (row, side) {
+      if (row.kind === 'na') return '';
+      if (row.kind === 'rate') {
+        const arr = side === 'a' ? row.a : row.b, d = PL.dist(arr.filter(function (v) { return v > 0; }));
+        if (!d) return '-';
+        const fmt = row.key === 'mibps' ? PL.mibps : function (v) { return PL.num(v, v >= 100 ? 0 : 1) + ' ops/s'; };
+        return h('span', null, fmt(d.mean), h('div', { class: 'rpt-small' }, PL.int(d.n) + ' repeat' + (d.n === 1 ? '' : 's') + (d.n > 1 ? ', CV ' + PL.pct(d.mean ? 100 * d.stdev / d.mean : NaN, 0) : '')));
+      }
+      const d = side === 'a' ? row.da : row.db;
+      return d ? h('span', null, PL.ms(d.p50), h('div', { class: 'rpt-small' }, 'typical of ' + PL.int(d.n) + ' ' + row.unit)) : '-';
+    };
+    const change = function (row) {
+      if (row.kind === 'na' || row.few) return '';
+      if (row.kind === 'rate') return row.w ? ST.ratioText(row.w.ratio) : '-';
+      return ST.ratioText(row.ratio) + ' the time';
+    };
+    const interval = function (row) {
+      if (row.kind === 'rate') return row.w && !row.w.degenerate ? ciRange(row.w.lo, row.w.hi) : '';
+      return row.ci ? ciRange(row.ci.lo, row.ci.hi) : '';
+    };
+    const pv = function (row) { return row.kind === 'rate' ? (row.w && !row.w.degenerate ? ST.pText(row.w.p) : '') : row.mw ? ST.pText(row.mw.p) : ''; };
+    const cols = [];
+    if (many) cols.push({ label: 'Run', value: function (r) { return 'Run ' + (r.run + 1); } });
+    cols.push({ label: 'Measure', value: function (r) { return r.measure; } },
+      { label: 'Baseline', render: function (r) { return val(r, 'a'); }, value: function () { return 0; }, num: true },
+      { label: many ? 'This run' : 'Run 2', render: function (r) { return val(r, 'b'); }, value: function () { return 0; }, num: true },
+      { label: 'Change', value: change, num: true, title: 'Throughput: ratio of the geometric means of the repeats. Times: Hodges-Lehmann ratio, the median of the ratios of every pair of times.' },
+      { label: '95% interval', value: interval, num: true, title: 'The range that holds the true ratio with 95% confidence' },
+      { label: 'p', value: pv, num: true, title: 'The chance of a difference at least this large if both runs came from the same set-up' },
+      { label: 'Verdict', render: function (r) { return h('span', null, verdict(r), r.kind === 'time' && r.mw && !r.few ? h('div', { class: 'rpt-small' }, pairsText(r.mw.lowerShare)) : null); }, value: function () { return 0; } });
+    sec.appendChild(card(null, table(cols, CS.rows, { sortable: false })));
+    sec.appendChild(h('ul', { class: 'rpt-findings' }, CS.rows.map(function (r) { const s = statSentence(r, runs); return h('li', { class: s[0] }, s[1]); })));
+    // Every file or request time of each run, as a cumulative distribution: the further left a curve, the faster.
+    const first = CS.rows.find(function (r) { return r.kind === 'time'; });
+    if (first) {
+      const files = !first.op;
+      const series = runs.map(function (x, i) {
+        if (x.d.capture || x.run.mode !== runs[0].run.mode) return null;
+        const vals = files ? cmpFileTimes(x) : cmpOpTimes(x, first.op);
+        return vals.length ? { name: i === 0 ? 'Baseline' : 'Run ' + (i + 1), color: CMPCOLOR[i % CMPCOLOR.length], values: vals } : null;
+      }).filter(Boolean);
+      if (series.length > 1) {
+        sec.appendChild(card(first.measure + ': every ' + (files ? 'file' : 'request') + ' of each run', chart(PLC.cdf, { series: series, height: 260, x: { format: msTick, label: (files ? 'time per file' : 'request time') + ' (log scale)' } })));
+        sec.appendChild(h('p', { class: 'rpt-small' }, 'Each curve rises from the fastest ' + (files ? 'file' : 'request') + ' on the left to the slowest on the right: a point reads "this share of the ' + (files ? 'files' : 'requests') + ' took at most this long". A curve further to the left is faster; a long flat tail on the right is a few slow ' + (files ? 'files' : 'requests') + '.'));
+      }
+    }
+    sec.appendChild(h('p', { class: 'rpt-small' }, 'Method: throughput of the repeats (iterations) with Welch\'s t-test on the logarithms, so the change is a ratio of geometric means; times with the Mann-Whitney U test (rank-based: no assumption about the shape of the distribution) and the Hodges-Lehmann estimate, the median of the ratios of every pair of times, with its 95% interval. The files and requests of one run share its conditions (time of day, the load on the link), so the time tests describe these runs as they were measured: repeat both at other times before treating a difference as permanent.'));
+    return sec;
+  }
+
+  // Colours of the runs of a comparison, in order (the baseline first).
+  const CMPCOLOR = ['#8593aa', '#0f6cbd', '#12805a', '#d9701f', '#5b4bb7', '#c8384a'];
+
+  // What a comparison means for the migration: the time to move the planned data volume (Settings, copied into each run) at
+  // each Azure run's read rate, and the time one run saves against the baseline. On-premises runs and captures are left out.
+  function compareMove(runs) {
+    const tb = runs.map(function (x) { return ((x.run.plan || {}).planning || {}).migrateTB || 0; }).find(function (v) { return v > 0; });
+    if (!tb) return null;
+    const list = runs.map(function (x, i) {
+      if (x.d.capture || x.d.isFs) return null;
+      const ds = x.d.dirs.find(function (q) { return q.direction === 'download' || q.direction === 'read'; });
+      return ds && ds.mibps > 0 ? { i: i, rate: ds.mibps, secs: secondsFor(tb, ds.mibps) } : null;
+    }).filter(Boolean);
+    if (!list.length) return null;
+    let best = list[0];
+    list.forEach(function (o) { if (o.secs < best.secs) best = o; });
+    const nm = function (o) { return o.i === 0 ? 'the baseline' : 'Run ' + (o.i + 1); };
+    const baseItem = list.find(function (o) { return o.i === 0; });
+    const caveat = ' These are read rates: the migration tool and its upload rate decide the real duration.';
+    let point;
+    if (baseItem && best !== baseItem) point = ['ok', 'Moving ' + tbText(tb) + ' at ' + nm(best) + '\'s read rate would take about ' + longDur(best.secs) + ' instead of ' + longDur(baseItem.secs) + ' at the baseline\'s: about ' + longDur(baseItem.secs - best.secs) + ' sooner.' + caveat];
+    else if (baseItem && list.length > 1) point = ['info', 'Moving ' + tbText(tb) + ' would take about ' + longDur(baseItem.secs) + ' at the baseline\'s read rate, the fastest of the runs compared (' + list.filter(function (o) { return o !== baseItem; }).map(function (o) { return nm(o) + ': ' + longDur(o.secs); }).join(', ') + ').' + caveat];
+    else point = ['info', 'Moving ' + tbText(tb) + ' at ' + nm(best) + '\'s read rate would take about ' + longDur(best.secs) + '.' + caveat];
+    return {
+      card: { label: 'Time to move ' + tbText(tb), icon: 'hourglass', value: longDur(best.secs), sub: 'at ' + nm(best) + '\'s read rate, ' + PL.mibps(best.rate) + (baseItem && best !== baseItem ? '; the baseline: ' + longDur(baseItem.secs) : ''), chip: { text: best.i === 0 ? 'Baseline' : 'Run ' + (best.i + 1), cls: 'r-info' } },
+      point: point
+    };
+  }
+  R.compareMove = compareMove;
+
+  // A throughput ratio against the baseline, in words. Below half the speed "N% slower" misleads (99.6% slower rounds to
+  // "100% slower"), so the share of the baseline's speed is named instead.
+  function speedText(ratio) {
+    if (Math.abs(ratio - 1) < 0.05) return 'about the same as';
+    if (ratio > 1) return ratio < 1.5 ? PL.num(100 * ratio - 100, 0) + '% faster than' : PL.num(ratio, ratio >= 10 ? 0 : 1) + 'x as fast as';
+    if (ratio >= 0.5) return PL.num(100 - 100 * ratio, 0) + '% slower than';
+    return 'at ' + PL.pct(100 * ratio, ratio >= 0.1 ? 0 : ratio >= 0.01 ? 1 : 2) + ' of the speed of';
+  }
+  R.speedText = speedText;
+
   function compareAssess(runs) {
     const points = [], cards = [];
     let headline = '';
@@ -742,7 +1073,7 @@
       vals.forEach(function (v, i) {
         if (!i || !(v > 0) || !(base > 0)) return;
         const ratio = v / base;
-        const how = Math.abs(ratio - 1) < 0.05 ? 'about the same as' : ratio > 1 ? PL.num(ratio, ratio >= 10 ? 0 : 1) + 'x as fast as' : PL.num(100 - 100 * ratio, 0) + '% slower than';
+        const how = speedText(ratio);
         if (!headline) headline = cap(runs[i].name) + ' is ' + how + ' the baseline for ' + name.toLowerCase();
         points.push([Math.abs(ratio - 1) < 0.05 ? 'info' : ratio > 1 ? 'ok' : 'warn', name + ': ' + runs[i].name + ' ran at ' + PL.mibps(v) + ' against ' + PL.mibps(base) + ' for the baseline (' + how + ' the baseline).']);
       });
@@ -752,9 +1083,11 @@
       const vals = runs.map(function (x) { const o = (x.d.stats.operations || []).find(function (q) { return q.op === op; }); return o && o.ms ? o.ms.p50 : NaN; });
       vals.forEach(function (v, i) {
         if (!i || !(v > 0) || !(vals[0] > 0)) return;
-        const how = v <= vals[0] ? PL.num(100 - 100 * v / vals[0], 0) + '% faster' : PL.num(100 * v / vals[0] - 100, 0) + '% slower';
-        if (!headline) headline = cap(runs[i].name) + ' answers ' + how + ' than the baseline (' + opLabel(op) + ')';
-        points.push([v <= vals[0] ? 'ok' : 'warn', opLabel(op) + ': typical request ' + PL.ms(v) + ' for ' + runs[i].name + ' against ' + PL.ms(vals[0]) + ' for the baseline (' + how + ').']);
+        const r = v / vals[0];
+        // Times: "45% faster" is 45% less time; beyond twice the time a multiple reads better than "150% slower".
+        const how = r <= 1 ? PL.num(100 - 100 * r, 0) + '% faster than' : r < 2 ? PL.num(100 * r - 100, 0) + '% slower than' : 'with ' + PL.num(r, r >= 10 ? 0 : 1) + 'x the time of';
+        if (!headline) headline = cap(runs[i].name) + ' answers ' + how + ' the baseline (' + opLabel(op) + ')';
+        points.push([r <= 1 ? 'ok' : 'warn', opLabel(op) + ': typical request ' + PL.ms(v) + ' for ' + runs[i].name + ' against ' + PL.ms(vals[0]) + ' for the baseline (' + how.replace(/ (than|of)$/, '') + ').']);
       });
     });
     const fails = runs.filter(function (x) { return x.d.stats.filesFailed || x.d.opsFailed || x.run.status !== 'completed'; });
@@ -769,7 +1102,7 @@
       h('div', { class: 'rpt-verdict-body' },
         h('div', { class: 'rpt-verdict-label' }, 'Executive summary \u00b7 ' + runs.length + ' runs compared'),
         h('h2', null, CA.headline),
-        h('p', null, 'The first run is the baseline. In the tables, green differences are better than the baseline and red ones worse; differences under 2% have no colour because they are within normal variation.'))));
+        h('p', null, 'The first run is the baseline. In the tables, green differences are better than the baseline and red ones worse (no colour under 2%); section 3 tests whether each difference is larger than normal variation.'))));
     if (CA.cards.length) { const grid = h('div', { class: 'rpt-score' }); CA.cards.forEach(function (c) { grid.appendChild(scoreCard(c)); }); wrap.appendChild(balance(grid, 4)); }
     if (CA.points.length) wrap.appendChild(h('div', { class: 'rpt-meaning' }, h('h3', null, 'What this means'), h('ul', { class: 'rpt-findings' }, CA.points.map(function (x) { return h('li', { class: x[0] }, x[1]); }))));
     return wrap;
@@ -1602,6 +1935,76 @@
   }
   const CLASSIC_NOTE = 'Source: Storage Analytics (classic) logs read from the $logs container with the account key. They record when each request started; TimeGenerated is that start plus the end-to-end latency (the completion time, as in StorageBlobLogs), DurationMs is the end-to-end latency and ServerLatencyMs the server latency. Classic logs do not record the TLS version.';
 
+  // The requests that were slowest for their kind (the same operation and size class), against the typical request of that
+  // kind: where their extra time went. Azure Storage logs its own processing (ServerLatencyMs) and the time at its front end
+  // (DurationMs); the rest of the time this computer measured was outside the storage service (network, proxy, TLS, client).
+  function slowRequests(measured, d) {
+    const groups = {};
+    measured.forEach(function (m) {
+      const bytes = Number(m.r.ResponseBodySize) || Number(m.r.RequestBodySize) || m.o.bytes || 0;
+      const srv = Number(m.r.ServerLatencyMs), e2e = Number(m.r.DurationMs);
+      if (!(m.o.ms > 0) || isNaN(srv) || isNaN(e2e)) return;
+      const key = m.o.op + '|' + PL.bucketOf(bytes).id;
+      (groups[key] = groups[key] || []).push({ m: m, bytes: bytes, client: m.o.ms, srv: Math.min(srv, e2e), e2e: e2e });
+    });
+    const pool = [];
+    Object.keys(groups).forEach(function (k) {
+      const g = groups[k];
+      if (g.length < 3) return;
+      const typ = { client: PL.dist(g.map(function (x) { return x.client; })).p50, srv: PL.dist(g.map(function (x) { return x.srv; })).p50, e2e: PL.dist(g.map(function (x) { return x.e2e; })).p50 };
+      g.forEach(function (x) { x.typ = typ; x.factor = typ.client > 0 ? x.client / typ.client : 1; pool.push(x); });
+    });
+    if (pool.length < 10) return null;
+    pool.sort(function (p, q) { return q.factor - p.factor || q.client - p.client; });
+    const k = Math.max(1, Math.round(pool.length * 0.05)), slow = pool.slice(0, k);
+    const wrap = h('div', { class: 'rpt-card' }, h('h3', null, 'The slowest requests for their kind: where the extra time went'));
+    if (slow[0].factor < 1.5) {
+      wrap.appendChild(note('No outliers: even the slowest request took ' + PL.num(slow[0].factor, 1) + 'x the typical time of its kind (the same operation and file size class), so every request behaved alike.', 'ok'));
+      return wrap;
+    }
+    const avg = function (f) { return PL.sum(slow, f) / slow.length; };
+    const parts = function (x, t) { return { srv: t.srv, xfer: Math.max(0, t.e2e - t.srv), out: Math.max(0, x - t.e2e) }; };
+    const S = parts(avg(function (x) { return x.client; }), { srv: avg(function (x) { return x.srv; }), e2e: avg(function (x) { return x.e2e; }) });
+    const T = parts(avg(function (x) { return x.typ.client; }), { srv: avg(function (x) { return x.typ.srv; }), e2e: avg(function (x) { return x.typ.e2e; }) });
+    const extra = { srv: Math.max(0, S.srv - T.srv), xfer: Math.max(0, S.xfer - T.xfer), out: Math.max(0, S.out - T.out) };
+    const total = extra.srv + extra.xfer + extra.out;
+    const lead = extra.srv >= extra.xfer && extra.srv >= extra.out ? 'srv' : extra.xfer >= extra.out ? 'xfer' : 'out';
+    const share = function (v) { return total > 0 ? PL.pct(100 * v / total, 0) : '-'; };
+    const n = slow.length === 1 ? 'The slowest request' : 'The ' + slow.length + ' slowest requests (5%)';
+    const said = n + ' took ' + PL.num(avg(function (x) { return x.factor; }), 1) + 'x the typical time of their kind on average (' + PL.ms(avg(function (x) { return x.client; })) + ' against ' + PL.ms(avg(function (x) { return x.typ.client; })) + '). ';
+    const why = lead === 'srv'
+      ? share(extra.srv) + ' of the extra time was inside Azure Storage: it processed them in ' + PL.ms(S.srv) + ' against ' + PL.ms(T.srv) + ' for typical ones. Slow processing on a few requests points to the storage service or a hot partition; check the server latency in Azure Monitor at those times.'
+      : lead === 'xfer'
+        ? share(extra.xfer) + ' of the extra time was spent moving their data between Azure Storage and this computer (Azure Storage processed them in ' + PL.ms(S.srv) + ', typical ' + PL.ms(T.srv) + '): the network path or its bandwidth slowed them, not the storage service.'
+        : share(extra.out) + ' of the extra time was outside Azure Storage\'s own record: before the request reached it or after the response left it (Azure Storage processed them in ' + PL.ms(S.srv) + ', typical ' + PL.ms(T.srv) + '). The network latency, a proxy or TLS inspection, or this computer delayed them.';
+    let when = '';
+    if (slow.length >= 2) {
+      const ts = slow.map(function (x) { return d.abs(x.m.o.t0); }).sort(function (p, q) { return p - q; });
+      const span = ts[ts.length - 1] - ts[0];
+      if (span < 1000) when = ' They started at the same moment (' + PL.hhmmss(ts[0]) + ' UTC), in one batch of parallel transfers.';
+      else if (slow.length >= 3 && d.stats.windowMs > 0 && span < 0.2 * d.stats.windowMs) when = ' They came within ' + PL.dur(span) + ' of each other (' + PL.hhmmss(ts[0]) + ' to ' + PL.hhmmss(ts[ts.length - 1]) + ' UTC): a short episode, such as a burst of other traffic on the link, rather than a lasting limit.';
+    }
+    wrap.appendChild(note(said + why + when, lead === 'srv' ? 'warn' : 'info'));
+    wrap.appendChild(h('div', { class: 'rpt-grid2' },
+      h('div', null, chart(PLC.bars, {
+        categories: ['Typical for their kind', n.replace(' (5%)', '')], stacked: true, height: 210, y: { format: msAxis },
+        series: [
+          { name: 'Azure Storage processing', color: '#5b4bb7', values: [T.srv, S.srv] },
+          { name: 'Moving the data at the storage front end', color: '#d9701f', values: [T.xfer, S.xfer] },
+          { name: 'Outside Azure Storage (network, client)', color: '#8593aa', values: [T.out, S.out] }
+        ]
+      })),
+      table([
+        { label: 'Time (UTC)', value: function (x) { return PL.hhmmss(d.abs(x.m.o.t0)); } },
+        { label: 'Request', value: function (x) { return opLabel(x.m.o.op) + ' \u00b7 ' + PL.bytes(x.bytes); } },
+        { label: 'Took', value: function (x) { return PL.ms(x.client); }, num: true },
+        { label: 'Typical', value: function (x) { return PL.num(x.factor, 1) + 'x'; }, num: true, title: 'This request\'s time against the typical (median) time of the same operation and size class' },
+        { label: 'Azure Storage', value: function (x) { return PL.ms(x.srv); }, num: true },
+        { label: 'Outside', value: function (x) { return PL.ms(Math.max(0, x.client - x.srv)); }, num: true, title: 'The time this computer measured minus Azure Storage\'s processing' }
+      ], pool.slice(0, Math.min(8, Math.max(k, 5))), { compact: true, sortable: false })));
+    return wrap;
+  }
+
   function logsSection(num, bundle, d, ctx) {
     const run = bundle.run;
     const rec = run.kind === 'recorder';
@@ -1682,6 +2085,8 @@
       { label: 'Server p95', value: function (x) { return PL.ms(x.srv.p95); }, num: true },
       { label: 'Server share', value: function (x) { return PL.pct(x.client.mean ? 100 * x.srv.mean / x.client.mean : NaN); }, num: true }
     ], opRows, { compact: true })));
+    const slowCard = slowRequests(measured, d);
+    if (slowCard) sec.appendChild(slowCard);
     sec.appendChild(card('Matched requests', table([
       { label: 'TimeGenerated (UTC)', value: function (m) { return String(m.r.TimeGenerated || '').replace('T', ' ').substring(0, 23); } },
       { label: 'Operation', value: function (m) { return m.r.OperationName; } },
@@ -2025,6 +2430,14 @@
     if (!runs.length) { doc.appendChild(note('Select test runs or application captures to compare.')); return doc; }
     runs.forEach(function (x, i) { x.name = i === 0 ? 'the baseline' : 'Run ' + (i + 1) + ' (' + (x.d.isFs ? 'on-premises' : x.d.capture ? 'the application on Azure' : 'Azure') + ')'; });
     const CA = compareAssess(runs);
+    const CS = compareStats(runs);
+    // The test of Run 2 against the baseline, and the time to move the data, join "What this means" (before any warning).
+    const key = CS.rows.find(function (r) { return r.run === 1 && r.kind === 'rate' && !r.sweep; }) || CS.rows.find(function (r) { return r.run === 1 && r.kind === 'time'; });
+    const MV = compareMove(runs);
+    const extra = [key ? statSentence(key, runs) : null, MV ? MV.point : null].filter(Boolean);
+    const firstBad = CA.points.findIndex(function (p) { return p[0] === 'bad'; });
+    CA.points.splice(firstBad < 0 ? CA.points.length : firstBad, 0, ...extra);
+    if (MV) CA.cards.push(MV.card);
     doc.appendChild(compareSummary(CA, runs));
     const s1 = section('1', 'Like-for-like check', 'Differences in client, dataset or parameters that affect comparability are flagged.');
     const fp = runs.map(function (x) { return x.d.fingerprint ? x.d.fingerprint.id : '-'; });
@@ -2112,6 +2525,8 @@
     runs.forEach(function (x, i) { (x.d.stats.operations || []).filter(function (o) { return o.ms; }).forEach(function (o) { lat.push({ label: (i === 0 ? 'Baseline' : 'Run ' + (i + 1)) + ' \u00b7 ' + o.op, value: o.ms.p50, color: OPCOLOR[o.op] }); }); });
     if (lat.length) s2.appendChild(card('Median request latency', chart(PLC.hbars, { rows: lat, format: PL.ms, axisFormat: msAxis, labelWidth: 210 })));
     doc.appendChild(s2);
+    const sStats = statsSection(runs, CS);
+    doc.appendChild(sStats);
     const s3 = section('3', 'Notes on comparability', '');
     s3.appendChild(note('A shared on-premises array or file server serves other workloads at the same time, so its results here are indicative of what this client experienced during the test window, not a dedicated-capacity benchmark. Azure results reflect the network path from this client (latency, bandwidth, proxy) as much as the storage service itself; compare runs taken from the same client and with the same files (section 1 compares their SHA-256).'));
     if (runs.some(function (x) { return x.d.capture; })) s3.appendChild(note('Application captures are measured by Azure Storage itself from its request logs: throughput is the bytes the application moved divided by the time it had transfers running, and request times are DurationMs as logged at the storage front end (the network between the application server and Azure is included; the time between the application and its users is not). Tool runs are measured on the client. Use the same documents and a comparable load for a fair comparison.', 'info'));
@@ -2127,6 +2542,8 @@
     if (differs) recs.push(['warn', 'The runs differ in client machine or files (section 1), so part of the difference may come from the test set-up rather than the storage. Repeat with the same client and the same files for a like-for-like result.']);
     if (runs.some(function (x) { return !x.d.capture && ((x.run.plan && x.run.plan.iterations) || 1) < 3; })) recs.push(['info', 'Repeat each side at least three times at a similar time of day; differences smaller than the spread of the repeats are not meaningful.']);
     else recs.push(['info', 'Each side was repeated ' + runs.map(function (x) { return (x.run.plan && x.run.plan.iterations) || 1; }).join(' and ') + ' times. Run both sides again at a busy time of day as well: shared storage and networks are slower under load.']);
+    const unclear = CS.rows.filter(function (r) { return r.kind === 'rate' && r.w && !r.w.degenerate && !r.real; });
+    if (unclear.length) recs.push(['warn', 'The throughput difference of ' + unclear.map(function (r) { return 'Run ' + (r.run + 1); }).join(' and ') + ' is not statistically clear (section ' + sStats.querySelector('.rpt-num').textContent + '): repeat the runs, with more iterations or at a quieter moment, before deciding on it.']);
     if (runs.some(function (x) { return !x.d.isFs && !x.d.capture && !x.b.azureMetrics; })) recs.push(['info', 'For the Azure runs, attach Azure Monitor metrics and request logs to show whether the network path or the storage service set the pace.']);
     s4.appendChild(card('Recommendations', h('ol', { class: 'rpt-recs' }, recs.map(function (r) { return h('li', { class: r[0] }, r[1]); }))));
     doc.appendChild(s4);
@@ -2140,7 +2557,180 @@
     R._lastCharts = list.slice();
     list.forEach(function (fn) { try { fn(); } catch (e) { if (global.console) console.error(e); } });
   };
-  R.redraw = function () { (R._lastCharts || []).forEach(function (fn) { try { fn(); } catch (e) { } }); };
+  // Draws the charts of the report again (after a resize or print); with a scope element, only the charts inside it.
+  R.redraw = function (scope) {
+    const box = scope && scope.nodeType === 1 ? scope : null;
+    (R._lastCharts || []).forEach(function (fn) {
+      if (box && !(fn.el && box.contains(fn.el))) return;
+      try { fn(); } catch (e) { }
+    });
+  };
+
+  // ---------------------------------------------------------------- presentation mode
+  // A report as full-screen slides for a meeting: the cover, the executive summary, then one slide per section. The
+  // report's own elements move into the slides, so tables, buttons and tooltips keep working; charts are drawn at the
+  // slide's width, the slide is scaled to the screen, and everything goes back in place on exit. Keys: arrows, Page Up and
+  // Page Down, Space, Home and End, G (all slides), F (full screen), Esc (exit).
+  const SHOW_W = 1180;
+  function svgIcon(paths, size) {
+    return '<svg viewBox="0 0 24 24" width="' + (size || 18) + '" height="' + (size || 18) + '" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + paths + '</svg>';
+  }
+  R.present = function (doc, opts) {
+    if (!doc || R._show) return null;
+    opts = opts || {};
+    const slides = [];
+    Array.from(doc.children).forEach(function (el) {
+      const t = function (sel) { const x = el.querySelector(sel); return x ? x.textContent.trim() : ''; };
+      if (el.classList.contains('rpt-cover')) slides.push({ el: el, kind: 'cover', title: t('h1') || 'Report' });
+      else if (el.classList.contains('rpt-summary')) slides.push({ el: el, kind: 'summary', title: 'Executive summary' });
+      else if (el.classList.contains('rpt-section')) slides.push({ el: el, kind: 'section', num: t('.rpt-num'), title: t('.rpt-section-h h2') || 'Section' });
+    });
+    if (!slides.length) return null;
+    const scrollY0 = global.scrollY;
+    // A placeholder keeps each element's place in the report.
+    slides.forEach(function (s) { s.mark = document.createComment('slide'); s.el.parentNode.insertBefore(s.mark, s.el); });
+    const root = h('div', { class: 'rpt-show', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Presentation: ' + slides[0].title, tabindex: '-1' });
+    const live = h('div', { class: 'rpt-show-live', 'aria-live': 'polite' });
+    const title = h('span', { class: 'rpt-show-title' }), count = h('span', { class: 'rpt-show-count' });
+    const iconBtn = function (paths, label, fn) { return h('button', { type: 'button', class: 'rpt-show-btn', title: label, 'aria-label': label, html: svgIcon(paths), onclick: fn }); };
+    const stage = h('div', { class: 'rpt-show-stage' }), holder = h('div', { class: 'rpt-show-holder' });
+    const slideBox = h('div', { class: doc.className + ' rpt-show-slide' });
+    const store = h('div', { hidden: true });
+    holder.appendChild(slideBox);
+    stage.appendChild(holder);
+    const bar = h('div', { class: 'rpt-show-bar' }, h('i'));
+    const grid = h('div', { class: 'rpt-show-grid', hidden: true, role: 'list' });
+    let cur = -1, ownFullscreen = false;
+    const fit = function () {
+      if (cur < 0) return;
+      const cs = getComputedStyle(stage), px = function (v) { return parseFloat(v) || 0; };
+      const sw = Math.max(200, stage.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight)), sh = Math.max(200, stage.clientHeight - px(cs.paddingTop) - px(cs.paddingBottom));
+      const ch = slideBox.offsetHeight;
+      const wScale = sw / SHOW_W;
+      let s = Math.min(wScale, sh / ch, 1.75);
+      s = Math.max(s, Math.min(1, wScale));
+      slideBox.style.transform = 'scale(' + s.toFixed(4) + ')';
+      holder.style.width = Math.round(SHOW_W * s) + 'px';
+      holder.style.height = Math.round(ch * s) + 'px';
+      holder.style.marginTop = ch * s < sh ? Math.round((sh - ch * s) / 2) + 'px' : '0';
+    };
+    const markGrid = function () { Array.from(grid.children).forEach(function (t, i) { t.classList.toggle('cur', i === cur); }); };
+    const go = function (i) {
+      i = Math.max(0, Math.min(slides.length - 1, i));
+      if (i === cur) return;
+      const forward = i > cur;
+      if (cur >= 0) store.appendChild(slides[cur].el);
+      cur = i;
+      const s = slides[i];
+      slideBox.classList.toggle('is-cover', s.kind === 'cover');
+      slideBox.appendChild(s.el);
+      title.textContent = (s.num ? s.num + '. ' : '') + s.title;
+      count.textContent = (i + 1) + ' / ' + slides.length;
+      bar.firstChild.style.width = (100 * (i + 1) / slides.length) + '%';
+      prev.disabled = i === 0;
+      next.disabled = i === slides.length - 1;
+      live.textContent = 'Slide ' + (i + 1) + ' of ' + slides.length + ': ' + s.title;
+      R.redraw(slideBox);
+      fit();
+      stage.scrollTop = 0;
+      holder.classList.remove('in-l', 'in-r');
+      void holder.offsetWidth;
+      holder.classList.add(forward ? 'in-r' : 'in-l');
+      markGrid();
+    };
+    const toggleGrid = function (on) {
+      const show = on === undefined ? grid.hidden : on;
+      grid.hidden = !show;
+      if (show) { markGrid(); const c = grid.children[cur]; if (c) c.focus(); } else root.focus();
+    };
+    const fullscreen = function () {
+      try {
+        if (document.fullscreenElement) document.exitFullscreen().catch(function () { });
+        else if (root.requestFullscreen) root.requestFullscreen().then(function () { ownFullscreen = true; }).catch(function () { });
+      } catch (e) { }
+    };
+    const prev = h('button', { type: 'button', class: 'rpt-show-nav prev', title: 'Previous slide', 'aria-label': 'Previous slide', html: svgIcon('<path d="m15 5-7 7 7 7"/>', 30), onclick: function () { go(cur - 1); } });
+    const next = h('button', { type: 'button', class: 'rpt-show-nav next', title: 'Next slide', 'aria-label': 'Next slide', html: svgIcon('<path d="m9 5 7 7-7 7"/>', 30), onclick: function () { go(cur + 1); } });
+    slides.forEach(function (s, i) {
+      grid.appendChild(h('button', { type: 'button', class: 'rpt-show-tile', role: 'listitem', onclick: function () { toggleGrid(false); go(i); } },
+        h('span', { class: 'n' }, s.kind === 'cover' ? '\u2605' : s.kind === 'summary' ? '\u2261' : s.num || String(i + 1)), h('b', null, s.title)));
+    });
+    root.appendChild(h('div', { class: 'rpt-show-top' },
+      h('span', { class: 'rpt-show-brand' }, ico('logo', 22), h('span', null, 'Azure Storage Performance Analyzer')), title, count,
+      iconBtn('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>', 'All slides (G)', function () { toggleGrid(); }),
+      iconBtn('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', 'Full screen (F)', fullscreen),
+      iconBtn('<path d="M6 6l12 12M18 6 6 18"/>', 'Exit (Esc)', function () { close(); })));
+    root.appendChild(stage);
+    root.appendChild(prev);
+    root.appendChild(next);
+    root.appendChild(bar);
+    root.appendChild(grid);
+    root.appendChild(store);
+    root.appendChild(h('div', { class: 'rpt-show-hint' }, '\u2190 \u2192 slides \u00b7 G all slides \u00b7 F full screen \u00b7 Esc exit'));
+    root.appendChild(live);
+    const onKey = function (e) {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const k = e.key;
+      let used = true;
+      if (k === 'Escape') { if (!grid.hidden) toggleGrid(false); else close(); }
+      else if (!grid.hidden) used = false;
+      else if (k === 'ArrowRight' || k === 'PageDown' || (k === ' ' && !e.shiftKey)) go(cur + 1);
+      else if (k === 'ArrowLeft' || k === 'PageUp' || (k === ' ' && e.shiftKey)) go(cur - 1);
+      else if (k === 'Home') go(0);
+      else if (k === 'End') go(slides.length - 1);
+      else used = false;
+      if (!used && (k === 'g' || k === 'G' || k === 'o' || k === 'O')) { toggleGrid(); used = true; }
+      if (!used && (k === 'f' || k === 'F')) { fullscreen(); used = true; }
+      if (used) { e.preventDefault(); e.stopPropagation(); }
+    };
+    const onResize = function () { fit(); };
+    // A table that expands ("Show all rows") changes the slide's height: fit it again.
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(function () { fit(); }) : null;
+    function close() {
+      if (R._show !== api) return;
+      if (ro) ro.disconnect();
+      document.removeEventListener('keydown', onKey, true);
+      global.removeEventListener('resize', onResize);
+      document.removeEventListener('fullscreenchange', onResize);
+      global.removeEventListener('hashchange', close);
+      global.removeEventListener('beforeprint', close);
+      if (ownFullscreen && document.fullscreenElement === root) { try { document.exitFullscreen().catch(function () { }); } catch (e) { } }
+      slides.forEach(function (s) { if (s.mark.parentNode) s.mark.parentNode.replaceChild(s.el, s.mark); });
+      root.remove();
+      document.documentElement.classList.remove('rpt-showing');
+      R._show = null;
+      R.redraw(doc);
+      global.scrollTo(0, scrollY0);
+      if (opts.returnFocus && opts.returnFocus.isConnected) opts.returnFocus.focus();
+    }
+    const api = { close: close, go: function (i) { go(i); }, count: slides.length, index: function () { return cur; }, titles: slides.map(function (s) { return s.title; }) };
+    R._show = api;
+    document.documentElement.classList.add('rpt-showing');
+    document.body.appendChild(root);
+    slides.forEach(function (s) { store.appendChild(s.el); });
+    document.addEventListener('keydown', onKey, true);
+    global.addEventListener('resize', onResize);
+    document.addEventListener('fullscreenchange', onResize);
+    global.addEventListener('hashchange', close);
+    global.addEventListener('beforeprint', close);
+    if (ro) ro.observe(slideBox);
+    go(Math.max(0, Math.min(slides.length - 1, opts.start || 0)));
+    root.focus();
+    if (opts.fullscreen) fullscreen();
+    return api;
+  };
+  // The keyboard shortcut P presents the report on the page (outside text fields).
+  R.presentKey = function (e, find) {
+    if (e.key !== 'p' && e.key !== 'P') return false;
+    if (e.altKey || e.ctrlKey || e.metaKey || R._show) return false;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return false;
+    const doc = find();
+    if (!doc) return false;
+    e.preventDefault();
+    R.present(doc, { fullscreen: true });
+    return true;
+  };
 
   // ---------------------------------------------------------------- standalone report boot
   R.bootStandalone = function () {
@@ -2180,6 +2770,13 @@
         R.renderRun(root, b, ctx);
       }
       if (data.kind !== 'scorecard') document.title = (data.kind === 'compare' ? 'Comparison' : bundles[0].run.name) + ' - Azure Storage Performance Analyzer';
+      const doc = root.querySelector('.rpt');
+      if (doc) {
+        const fab = h('button', { type: 'button', class: 'rpt-present-fab no-print', title: 'Show this report full screen, one section at a time (P)', html: svgIcon('<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M12 16v4M8 20h8"/>') + '<span>Present</span>' });
+        fab.addEventListener('click', function () { R.present(doc, { fullscreen: true, returnFocus: fab }); });
+        document.body.appendChild(fab);
+        document.addEventListener('keydown', function (e) { R.presentKey(e, function () { return doc; }); });
+      }
       let tmr = null;
       global.addEventListener('resize', function () { clearTimeout(tmr); tmr = setTimeout(R.redraw, 200); });
       global.addEventListener('beforeprint', R.redraw);

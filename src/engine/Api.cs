@@ -33,7 +33,7 @@ namespace BlobPerfLab
 
     public sealed partial class Engine
     {
-        public const string Version = "1.5.0";
+        public const string Version = "1.6.0";
         public const string ToolName = "Azure Storage Performance Analyzer";
         public static Engine Current;
 

@@ -116,7 +116,7 @@ $WebRoot = Join-Path $AppRoot 'web'
 $EngineDir = Join-Path $AppRoot 'src\engine'
 if (-not $DataPath) { $DataPath = Join-Path $AppRoot 'data' }
 $DataPath = [System.IO.Path]::GetFullPath($DataPath)
-$HostVersion = '1.5.0'
+$HostVersion = '1.6.0'
 $ProductName = 'Azure Storage Performance Analyzer'
 
 function Write-Banner([string]$Text, [ConsoleColor]$Color = 'Cyan') { Write-Host $Text -ForegroundColor $Color }

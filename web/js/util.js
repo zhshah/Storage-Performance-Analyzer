@@ -49,33 +49,39 @@
   PL.num = function (v, d) { return fixed(v, d === undefined ? 0 : d); };
   PL.int = function (v) { return fixed(v, 0); };
 
+  // The decimals suit the value as it will be shown after rounding (99.96 is "100", not "100.0").
+  function autoDec(v) { return v >= 99.95 ? 0 : (v >= 9.995 ? 1 : 2); }
   PL.bytes = function (n, d) {
     if (n === null || n === undefined || isNaN(n)) return '-';
     var u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
     var i = 0, v = Math.abs(n);
     while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-    var dec = d !== undefined ? d : (i === 0 ? 0 : (v >= 100 ? 0 : (v >= 10 ? 1 : 2)));
+    var dec = d !== undefined ? d : (i === 0 ? 0 : autoDec(v));
+    // 1,048,570 bytes is "1.00 MiB", not "1,024 KiB".
+    if (i < u.length - 1 && Number(v.toFixed(dec)) >= 1024) { v /= 1024; i++; dec = d !== undefined ? d : autoDec(v); }
     return (n < 0 ? '-' : '') + fixed(v, dec) + ' ' + u[i];
   };
 
   PL.mibps = function (v) {
     if (v === null || v === undefined || isNaN(v)) return '-';
-    return fixed(v, v >= 100 ? 0 : (v >= 10 ? 1 : 2)) + ' MiB/s';
+    return fixed(v, autoDec(v)) + ' MiB/s';
   };
   PL.mbps = function (v) {
     if (v === null || v === undefined || isNaN(v)) return '-';
-    return fixed(v, v >= 100 ? 0 : 1) + ' Mbit/s';
+    return fixed(v, v >= 99.95 ? 0 : 1) + ' Mbit/s';
   };
   PL.toMbps = function (mibps) { return mibps * PL.MiB * 8 / 1e6; };
 
+  // Each range starts where the one below would round up to the next unit, so no value reads "1,000 ms" or "1 min 60 s".
   PL.ms = function (v) {
     if (v === null || v === undefined || isNaN(v) || v < 0) return '-';
-    if (v < 1) return fixed(v, 2) + ' ms';
-    if (v < 10) return fixed(v, 1) + ' ms';
-    if (v < 1000) return fixed(v, 0) + ' ms';
-    if (v < 60000) return fixed(v / 1000, v < 10000 ? 2 : 1) + ' s';
-    var m = Math.floor(v / 60000), s = (v - m * 60000) / 1000;
-    return m + ' min ' + fixed(s, 0) + ' s';
+    if (v < 0.995) return fixed(v, 2) + ' ms';
+    if (v < 9.95) return fixed(v, 1) + ' ms';
+    if (v < 999.5) return fixed(v, 0) + ' ms';
+    if (v < 9995) return fixed(v / 1000, 2) + ' s';
+    if (v < 59950) return fixed(v / 1000, 1) + ' s';
+    var t = Math.round(v / 1000), m = Math.floor(t / 60);
+    return m + ' min ' + (t - m * 60) + ' s';
   };
 
   PL.pct = function (v, d) { return (v === null || v === undefined || isNaN(v)) ? '-' : fixed(v, d === undefined ? 1 : d) + '%'; };
@@ -126,10 +132,11 @@
   };
   PL.dur = function (ms) {
     if (ms === null || ms === undefined || isNaN(ms)) return '-';
-    if (ms < 1000) return fixed(ms, 0) + ' ms';
+    if (ms < 999.5) return fixed(ms, 0) + ' ms';
     var s = ms / 1000;
-    if (s < 60) return fixed(s, 1) + ' s';
-    var m = Math.floor(s / 60), r = Math.round(s - m * 60);
+    if (s < 59.95) return fixed(s, 1) + ' s';
+    // Whole seconds first, then minutes: 119.6 s is "2 min 0 s", not "1 min 60 s".
+    var t = Math.round(s), m = Math.floor(t / 60), r = t - m * 60;
     if (m < 60) return m + ' min ' + r + ' s';
     var hh = Math.floor(m / 60);
     return hh + ' h ' + (m - hh * 60) + ' min';
@@ -174,14 +181,19 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   };
 
+  // One CSV cell. Blob names, user agents, identities and notes come from outside the tool: a spreadsheet would run a text
+  // cell that starts like a formula (CSV injection), so such a cell gets a leading apostrophe. Plain numbers, such as
+  // -12.5 or 1e-3, are kept as they are; numbers that are not finite are left empty.
+  var PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+  PL.csvCell = function (v) {
+    if (v === null || v === undefined || (typeof v === 'number' && !isFinite(v))) return '';
+    var s = String(v);
+    if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s) && !PLAIN_NUMBER.test(s)) s = '\'' + s;
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
   PL.csv = function (rows, columns) {
-    function cell(v) {
-      if (v === null || v === undefined) return '';
-      var s = String(v);
-      return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-    }
-    var out = [columns.map(function (c) { return cell(c.label); }).join(',')];
-    rows.forEach(function (r) { out.push(columns.map(function (c) { return cell(c.value(r)); }).join(',')); });
+    var out = [columns.map(function (c) { return PL.csvCell(c.label); }).join(',')];
+    rows.forEach(function (r) { out.push(columns.map(function (c) { return PL.csvCell(c.value(r)); }).join(',')); });
     return '\ufeff' + out.join('\r\n');
   };
 

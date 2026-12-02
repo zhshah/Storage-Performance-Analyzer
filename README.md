@@ -14,7 +14,7 @@ Read-only. Nothing to install. Nothing deployed.
 ![Deploys: nothing](https://img.shields.io/badge/deploys-nothing-2ea44f)
 ![PowerShell 5.1 and 7+](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
-![Version 1.5.0](https://img.shields.io/badge/version-1.5.0-6f42c1)
+![Version 1.6.0](https://img.shields.io/badge/version-1.6.0-6f42c1)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -122,6 +122,10 @@ That is the kind of answer the tool is built for: a number, the reason behind it
   client request ID that Azure records too.
 - **Azure's own view:** Azure Monitor metrics and the `StorageBlobLogs` request logs for the same minutes, matched
   request by request, show the time spent in Azure Storage and the time spent on the network.
+- **Slowest requests explained:** each report picks out the slowest 5% of requests for their kind (the same operation
+  and file size class), splits their extra time into Azure Storage's processing, moving the data at the storage front
+  end and the time outside Azure Storage (network, proxy, client), and says whether they came together, for example in
+  one batch or a short burst of other traffic.
 - **Network path:** DNS (public or private endpoint), proxy, TCP connect time, TLS version and certificate issuer
   (TLS inspection is flagged), HTTP round trip, and the computer's clock offset to UTC.
 - **Azure Monitor configuration check:** after sign-in, every diagnostic setting of the storage account and of its
@@ -150,8 +154,20 @@ That is the kind of answer the tool is built for: a number, the reason behind it
   inside, the record of who ran it, and room for the sign-off.
 - **Results management:** search, filter, tag, compare and delete runs in bulk, export the list as CSV and chart a trend.
 - **Comparisons:** Azure against today's storage, or before against after a change, with the first run as the baseline.
+  Each comparison tests whether the difference is real: the throughput of the repeats (Welch's t-test on their
+  logarithms) and the time per file (Mann-Whitney U test with the Hodges-Lehmann ratio), each with a 95% confidence
+  interval, a p-value and a plain verdict such as *faster, confirmed* or *not confirmed*. A chart shows the time of
+  every file in each run, and the summary gives the time each run's rate needs to move your data volume.
 - **Exports:** a self-contained HTML report, PDF, and an **AI analysis pack** (one zip with the full context and a
   ready-made prompt) for GitHub Copilot or Microsoft 365 Copilot.
+
+**Present**
+
+- **Presentation mode:** show a report, comparison or PoC scorecard full screen in a meeting, one section per slide:
+  arrow keys to move, **G** for all slides, **F** for full screen, **Esc** to go back. Charts are redrawn at slide size.
+  Exported HTML reports have the same **Present** button, so they present without the tool.
+- **Command palette:** press **Ctrl+K** (or **Search** in the header) and type a few letters to open any page, run,
+  tag, saved plan or setting, or to start a test.
 
 ## Tests it performs
 
@@ -408,11 +424,12 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
 | 3 | **Test files** | Pick blobs already in the container, and the same files on the share |
 | 4 | **Run a test** | Choose a test or a saved plan, run it once or as a series, watch it live |
 | 5 | **App-driven tests** | Optional: your application makes the requests; capture what it does on the storage account, or time it with the recorder |
-| 6 | **Results and reports** | Read the verdict, attach Azure evidence, tag and filter runs, export HTML, PDF, CSV or the AI analysis pack, compare runs |
+| 6 | **Results and reports** | Read the verdict, attach Azure evidence, tag and filter runs, export HTML, PDF, CSV or the AI analysis pack, compare runs and test whether a difference is real, present a report full screen |
 | 7 | **PoC scorecard** | Optional: list the acceptance test cases, link the runs that prove them, export the scorecard for the sign-off |
 
-For a quick check, the **Download test** page connects, picks blobs and measures in one place. Stop the tool with
-**Ctrl+C** in the console or **Settings > Stop server**.
+For a quick check, the **Download test** page connects, picks blobs and measures in one place. Press **Ctrl+K**
+anywhere to jump to a page, run, tag, saved plan or setting, and **P** on an open report to present it. Stop the tool
+with **Ctrl+C** in the console or **Settings > Stop server**.
 
 Which steps you need depends on who makes the requests:
 
@@ -422,8 +439,8 @@ Which steps you need depends on who makes the requests:
 - **Comparison with today's storage**: run the same test type with the same files on the on-premises target and on
   Azure (step 4), then tick both runs in step 6 (the on-premises run first, as the baseline) and press **Compare
   selected**. The report checks that the runs are like for like (same computer, same settings, and the same files: it
-  compares the SHA-256 of the bytes each side read), puts the results side by side and concludes which storage is faster.
-  The on-premises target is only needed for this.
+  compares the SHA-256 of the bytes each side read), puts the results side by side, tests whether the difference is
+  larger than normal variation, and concludes which storage is faster. The on-premises target is only needed for this.
 
 Each step gets a green check mark in the menu when it is done.
 
@@ -518,6 +535,9 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
 - **Accountable.** The activity log (`audit.log` in the data folder, the older half moved to `audit.1.log` at 5 MB)
   records what the tool did, when and as which Windows user. It holds names, IDs, counts and setting names only:
   entries are never copied from requests, and token, key and SAS signature patterns are removed before writing.
+- **Safe CSV exports.** A text value that would start a spreadsheet formula (`=`, `+`, `-`, `@`, tab or carriage
+  return) gets a leading apostrophe in every CSV the tool writes, so a crafted blob, file or caller name can't run as
+  a formula when the file is opened in Excel. Numbers stay numbers.
 
 ## Limitations
 
@@ -647,6 +667,19 @@ workspace, if your team turns them on. The tool itself creates nothing.
 Yes. The **AI analysis pack** is one zip with the report (HTML and PDF), every measurement as CSV, a full context
 document and a ready-made expert prompt for GitHub Copilot (agent mode in VS Code) or Microsoft 365 Copilot. It holds no
 keys or tokens.
+
+**How sure can I be that one run is really faster than another?**
+Every comparison has a section *Is the difference real?*. It tests the throughput of the repeats (the iterations) with
+Welch's t-test on their logarithms, and the time per file (or per request) with the Mann-Whitney U test and the
+Hodges-Lehmann ratio, and gives each a 95% confidence interval and a p-value. A difference counts as real when the
+interval leaves out 1.00x (no change) and p is below 0.05. The throughput test needs at least two repeats a side (three
+or more give a narrower interval) and the time test at least 8 files or requests a side; with fewer, the verdict reads
+*too few repeats* rather than a guess. A difference that isn't confirmed is reported as such, with the advice to repeat
+both runs.
+
+**Can I show a report in a meeting?**
+Yes. Press **Present** on a report, a comparison or the PoC scorecard (or **P** on the page): it opens full screen, one
+section per slide, with **G** for an overview of all slides. Exported HTML reports have the same button.
 
 **Can I schedule tests?**
 Yes. Save the test as a plan and run it with `-RunPlan` from Task Scheduler or a pipeline: see
