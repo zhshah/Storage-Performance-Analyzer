@@ -23,10 +23,18 @@
       todo: 'Upload the batch of test documents through the application (for example 25 to 50 files of different sizes) and wait until it confirms every upload.',
       records: 'Put Blob for each smaller file; Put Block for each part of a large file, then Put Block List to save it.', plan: { unit: 'files', label: 'files to upload' },
       question: 'How fast does the application upload a batch of documents?', metrics: ['upload throughput', 'files and sizes', 'time per file from first byte to commit', 'Put Blob and Put Block times', 'failed uploads'] },
-    DOWNLOAD: { title: 'Bulk retrieval', text: 'The application retrieves a batch of documents.', focus: 'download', icon: 'download', example: 'For example 10 to 20 documents.',
-      todo: 'Open or download the test documents through the application (for example 10 to 20 documents), one after another or as a batch.',
-      records: 'Get Blob for each document read, with the bytes sent; large documents can be read in several ranges.', plan: { unit: 'documents', label: 'documents to retrieve' },
-      question: 'How fast does the application retrieve documents?', metrics: ['download throughput', 'documents and sizes', 'time per read', 'small reads', 'failed reads'] },
+    DOWNLOAD: { title: 'Bulk download', was: ['Bulk retrieval'], text: 'The application downloads or opens (views) a batch of documents.', focus: 'download', icon: 'download', example: 'For example 10 to 20 documents.',
+      todo: 'Download or open (view) the test documents through the application (for example 10 to 20 documents), one after another or as a batch.',
+      records: 'Get Blob for each document downloaded or viewed (to Azure Storage they are the same request), with the bytes sent; large documents can be read in several ranges.', plan: { unit: 'documents', label: 'documents to download' },
+      question: 'How fast does the application download or open documents?', metrics: ['download throughput', 'documents and sizes', 'time per read', 'small reads', 'failed reads'] },
+    MODIFY: { title: 'Bulk modify', text: 'The application saves changes to documents that are already stored: new content (an edit or a new version) or new properties.', focus: 'modify', icon: 'edit', example: 'For example editing and saving 10 to 20 documents.',
+      todo: 'Open, change and save the test documents through the application (for example 10 to 20), or change their properties: each save replaces a document that is already in the storage account.',
+      records: 'Put Blob (or Put Block and Put Block List) on a document that was there before, or Set Blob Metadata or Properties for a change of its properties. With blob versioning on, Azure keeps the previous content as a version.', plan: { unit: 'documents', label: 'documents to modify' },
+      question: 'How fast does the application save changes to existing documents?', metrics: ['documents updated', 'time per save, first byte to commit', 'data written', 'property changes', 'versions', 'failed saves'] },
+    RENAME: { title: 'Bulk rename', text: 'The application renames (or moves) documents.', focus: 'rename', icon: 'rename', example: 'For example renaming 10 documents.',
+      todo: 'Rename (or move) the test documents in the application (for example 10).',
+      records: 'Blob storage has no rename: Copy Blob to the new name, then Delete Blob of the old one (with a hierarchical namespace, one Rename request). If the application keeps document names in its own database, a rename changes nothing in Azure Storage.', plan: { unit: 'documents', label: 'documents to rename' },
+      question: 'How fast does the application rename documents?', metrics: ['documents renamed', 'time per rename, copy to delete', 'how each rename was done', 'failed renames'] },
     CONCUR: { title: 'Concurrent operations', text: 'Several users upload and retrieve documents through the application at the same time.', focus: 'concurrency', icon: 'entra-users', example: 'For example 2 or 3 users at once, one with a large document.',
       todo: 'Let two or three users upload and retrieve documents through the application at the same time, one of them with a large document.',
       records: 'Requests from several users that overlap in time: the tool counts how many were running at once and whether Azure throttled any.',
@@ -43,47 +51,69 @@
       todo: 'Open folders, search for documents and view their properties in the application.',
       records: 'List Blobs, Get Blob Properties, Get Blob Metadata and similar requests, each timed.',
       question: 'How quickly do listings, searches and property reads answer?', metrics: ['requests by operation', 'time per request', 'Azure Storage processing time', 'failed requests'] },
-    DEL: { title: 'Delete and clean-up', text: 'The application deletes or moves documents.', focus: 'delete', icon: 'delete', example: 'For example removing test documents.',
-      todo: 'Delete (or move) the test documents in the application.',
-      records: 'Delete Blob for each document removed.', plan: { unit: 'documents', label: 'documents to delete' },
-      question: 'How quickly does the application delete documents?', metrics: ['deletes', 'time per delete', 'failed deletes'] },
+    DEL: { title: 'Bulk delete', was: ['Delete and clean-up'], text: 'The application deletes documents.', focus: 'delete', icon: 'delete', example: 'For example removing 10 to 20 test documents.',
+      todo: 'Delete the test documents in the application (for example 10 to 20).',
+      records: 'Delete Blob for each document removed; the delete that completes a rename counts as part of the rename.', plan: { unit: 'documents', label: 'documents to delete' },
+      question: 'How quickly does the application delete documents?', metrics: ['documents deleted', 'time per delete', 'failed deletes'] },
     MIX: { title: 'Mixed workload', text: 'Normal use of the application: everything it does on the storage account.', focus: 'mixed' },
     OTHER: { title: 'Other activity', text: 'Any activity on the storage account in the window.', focus: 'mixed' }
   };
   // Codes of earlier captures and recorder sessions.
   R.CAP_ALIAS = { TC1: 'UPLOAD', TC2: 'DOWNLOAD', TC3: 'CONCUR' };
   Object.keys(R.CAP_ALIAS).forEach(function (k) { R.TC_CAP[k] = R.TC_CAP[R.CAP_ALIAS[k]]; });
-  R.CAP_ORDER = ['UPLOAD', 'DOWNLOAD', 'CONCUR', 'IOPS', 'LAT', 'META', 'DEL', 'MIX', 'OTHER'];
-  // The sub-tests an app-driven capture can evaluate; a capture records the ticked ones.
-  R.CAP_SUBS = ['UPLOAD', 'DOWNLOAD', 'CONCUR', 'IOPS', 'LAT', 'META', 'DEL'];
-  // Earlier captures recorded one test code: one sub-test, or every sub-test for a mixed workload.
+  R.CAP_ORDER = ['UPLOAD', 'DOWNLOAD', 'MODIFY', 'RENAME', 'DEL', 'CONCUR', 'IOPS', 'LAT', 'META', 'MIX', 'OTHER'];
+  // The sub-tests an app-driven capture can evaluate, the document operations first; a capture records the ticked ones.
+  R.CAP_SUBS = ['UPLOAD', 'DOWNLOAD', 'MODIFY', 'RENAME', 'DEL', 'CONCUR', 'IOPS', 'LAT', 'META'];
+  // The sub-tests of the captures that recorded one test code (a mixed workload stood for all of these).
+  const CAP_SUBS_V1 = ['UPLOAD', 'DOWNLOAD', 'CONCUR', 'IOPS', 'LAT', 'META', 'DEL'];
+  // Earlier captures recorded one test code: one sub-test, or every sub-test of that time for a mixed workload.
   R.capSubTests = function (run) {
     const canon = function (k) { k = String(k || '').toUpperCase(); return R.CAP_ALIAS[k] || k; };
     const ticked = ((run && run.subTests) || []).map(canon);
     const list = R.CAP_SUBS.filter(function (k) { return ticked.indexOf(k) >= 0; });
     if (list.length) return list;
     const tc = canon(run && run.testCase);
-    return R.CAP_SUBS.indexOf(tc) >= 0 ? [tc] : R.CAP_SUBS.slice();
+    return R.CAP_SUBS.indexOf(tc) >= 0 ? [tc] : R.CAP_SUBS.filter(function (k) { return CAP_SUBS_V1.indexOf(k) >= 0; });
   };
   R.capSubTitle = function (list) {
     if (list.length === 1) return R.TC_CAP[list[0]].title;
     if (list.length === R.CAP_SUBS.length) return 'All activity (' + list.length + ' sub-tests)';
     return list.length <= 3 ? list.map(function (k) { return R.TC_CAP[k].title; }).join(' + ') : list.length + ' sub-tests';
   };
-  // The periods a sub-test ran, from its markers ("Bulk upload started" ... "Bulk upload finished"); e = null while it runs,
-  // s = null for a finish without a start.
+  // The periods a sub-test ran, from its markers ("Bulk upload started" ... "Bulk upload finished", or the sub-test's earlier
+  // title); e = null while it runs, s = null for a finish without a start.
   R.capIntervals = function (markers, k) {
-    const t = R.TC_CAP[k].title, out = [];
+    const titles = [R.TC_CAP[k].title].concat(R.TC_CAP[k].was || []), out = [];
+    const is = function (label, what) { return titles.some(function (t) { return label === t + ' ' + what; }); };
     (markers || []).slice().sort(function (a, b) { return Date.parse(a.utc) - Date.parse(b.utc); }).forEach(function (m) {
       const at = Date.parse(m.utc);
-      if (m.label === t + ' started') out.push({ s: at, e: null });
-      else if (m.label === t + ' finished') {
+      if (is(m.label, 'started')) out.push({ s: at, e: null });
+      else if (is(m.label, 'finished')) {
         const last = out[out.length - 1];
         if (last && last.e === null) last.e = at; else out.push({ s: null, e: at });
       }
     });
     return out;
   };
+  // The document operations an application performs, how Azure Storage records each, and the sub-test that measures it.
+  R.DOC_OPS = [
+    { op: 'Upload', label: 'Upload a document', icon: 'upload', sub: 'UPLOAD', azure: 'Put Blob, or Put Block for each part and Put Block List to save it (Copy Blob for a copy): a document that was not in the storage account before.' },
+    { op: 'Read', label: 'Download or view (fetch) a document', icon: 'download', sub: 'DOWNLOAD', azure: 'Get Blob. A download and a view are the same request to Azure Storage: the application decides whether the user saves the content or sees it. Get Blob Properties when only its properties are read.' },
+    { op: 'Update', label: 'Update a document (edit or modify)', icon: 'edit', sub: 'MODIFY', azure: 'Put Blob (or Put Block List) on a document that was there before, or Set Blob Metadata or Properties for a change of its properties.' },
+    { op: 'Version', label: 'A different version', icon: 'version', sub: 'MODIFY', azure: 'With blob versioning on, each update keeps the previous content as a version. A request on an earlier version or snapshot names it (versionid or snapshot); Snapshot Blob creates a snapshot; Copy Blob from a version restores it.' },
+    { op: 'Rename', label: 'Rename a document', icon: 'rename', sub: 'RENAME', azure: 'Blob storage has no rename: Copy Blob to the new name, then Delete Blob of the old one within 15 minutes (one Rename request with a hierarchical namespace).' },
+    { op: 'Delete', label: 'Delete a document', icon: 'delete', sub: 'DEL', azure: 'Delete Blob (not the delete that completes a rename, nor a delete of an earlier version).' }
+  ];
+  // Common application tests and the sub-test that measures each.
+  R.DOC_TESTS = [
+    ['Bulk upload', 'UPLOAD', 'upload throughput, files and time per file'],
+    ['Multiple documents uploaded at once', 'UPLOAD', 'how many uploads ran in parallel, time per file'],
+    ['Downloading documents', 'DOWNLOAD', 'time per document'],
+    ['Bulk download', 'DOWNLOAD', 'download throughput, documents read'],
+    ['Bulk modify', 'MODIFY', 'documents updated, time per save, versions'],
+    ['Bulk rename', 'RENAME', 'documents renamed, time per rename'],
+    ['Bulk delete', 'DEL', 'documents deleted, time per delete']
+  ];
   // "21:25:10": a time of day in the display time zone.
   R.capClock = function (msv) {
     try { return new Intl.DateTimeFormat('en-GB', { timeZone: PL.timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(msv)); }
@@ -97,22 +127,33 @@
   };
   R.isAzureSvc = function (userAgent) { return !!R.azureSvcName(userAgent); };
   // The kind of request of an Azure Monitor API name, as the analysis classifies log records.
-  const UPLOAD_APIS = ['PutBlob', 'PutBlock', 'PutBlockList', 'AppendBlock', 'PutPage', 'PutBlockFromURL', 'PutBlobFromURL', 'CopyBlob', 'CopyBlobFromURL'];
+  const UPLOAD_APIS = ['PutBlob', 'PutBlock', 'PutBlockList', 'AppendBlock', 'PutPage', 'PutBlockFromURL', 'PutBlobFromURL', 'CopyBlob', 'CopyBlobFromURL', 'CreatePathFile', 'AppendFile', 'FlushFile'];
   R.capApiKind = function (api) {
     if (UPLOAD_APIS.indexOf(api) >= 0) return 'Upload';
-    if (api === 'GetBlob' || api === 'QueryBlobContents') return 'Download';
+    if (api === 'GetBlob' || api === 'QueryBlobContents' || api === 'ReadFile') return 'Download';
     if (/^(Delete|Undelete)/.test(api)) return 'Delete';
-    if (/^(Set|Put|Create|Lease|Acquire|Release|Renew|Break|Change|Abort|Incremental|Seal|Copy)/.test(api)) return 'Change';
+    if (/^(Set|Put|Create|Lease|Acquire|Release|Renew|Break|Change|Abort|Incremental|Seal|Copy|Snapshot|Rename|Flush|Append)/.test(api)) return 'Change';
     return 'Lookup';
   };
   // The kinds of request each sub-test is about (null: every request) and how the report names them.
-  const SUB_KINDS = { UPLOAD: ['Upload'], DOWNLOAD: ['Download'], META: ['Lookup'], DEL: ['Delete'], CONCUR: null, IOPS: null, LAT: null };
-  const SUB_WHAT = { UPLOAD: 'uploads', DOWNLOAD: 'downloads', META: 'listing, search or property requests', DEL: 'deletes', CONCUR: 'requests', IOPS: 'requests', LAT: 'requests' };
+  const SUB_KINDS = { UPLOAD: ['Upload'], DOWNLOAD: ['Download'], MODIFY: ['Upload', 'Change'], RENAME: ['Upload', 'Delete', 'Change'], META: ['Lookup'], DEL: ['Delete'], CONCUR: null, IOPS: null, LAT: null };
+  const SUB_WHAT = { UPLOAD: 'uploads', DOWNLOAD: 'downloads', MODIFY: 'saves or property changes', RENAME: 'copies, renames or deletes', META: 'listing, search or property requests', DEL: 'deletes', CONCUR: 'requests', IOPS: 'requests', LAT: 'requests' };
+  // How far back the analysis looks for an earlier request on a document the application saves (the engine's lookback).
+  const LOOKBACK_DAYS = 7;
 
   function n(v) { const x = Number(v); return v === null || v === undefined || v === '' || isNaN(x) ? NaN : x; }
   function ms(v) { return Date.parse(v); }
   function opName(op) { return R.OPS[op] || op; }
   function blobOf(key) { return String(key || '').split('/').slice(3).join('/'); }
+  // "docs/a.pdf \u2192 renamed/b.pdf": a rename, without the folders the old and the new name share.
+  function renameText(src, dest) {
+    const a = blobOf(src).split('/'), b = blobOf(dest).split('/');
+    let k = 0;
+    while (k < a.length - 1 && k < b.length - 1 && a[k] === b[k]) k++;
+    const pre = k ? '\u2026/' : '';
+    return src ? pre + a.slice(k).join('/') + ' \u2192 ' + pre + b.slice(k).join('/') : blobOf(dest);
+  }
+  R.captureRenameText = renameText;
   function sumOf(list, key) { return PL.sum(list, function (r) { return n(r[key]) || 0; }); }
   function appOf(run) { return run.application || 'the application'; }
   function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
@@ -140,8 +181,11 @@
       minutes: rows('minutes'), series: rows('series'), seconds: rows('seconds'), topSeconds: rows('topSeconds'), callers: rows('callers'),
       errors: rows('errors'), uploads: rows('uploads')[0] || {}, uploadFiles: rows('uploadFiles'), sizes: rows('sizes'), slowest: rows('slowest'),
       containers: rows('containers'), connections: rows('connections'), metricRange: rows('metricRange'), busy: rows('busy'), flight: rows('flight'), blobCounts: rows('blobCounts'),
-      kindScope: rows('kindScope'), leftOut: rows('leftOut'), nearby: rows('nearby'), hotBlobs: rows('hotBlobs'), hasScope: !!t.kindScope, hasNearby: !!t.nearby, hasHot: !!t.hotBlobs
+      kindScope: rows('kindScope'), leftOut: rows('leftOut'), nearby: rows('nearby'), hotBlobs: rows('hotBlobs'), hasScope: !!t.kindScope, hasNearby: !!t.nearby, hasHot: !!t.hotBlobs,
+      docOps: rows('docOps'), renames: rows('renames'), hasDocOps: !!t.docOps
     };
+    // A row of the document operations: one operation and detail, or the operation as a whole (detail "*").
+    D.doc = function (op, detail) { return D.docOps.find(function (r) { return r.Op === op && r.Detail === (detail || '*'); }) || null; };
     D.byKind = PL.groupBy(D.ops, function (o) { return o.Kind; });
     // Time per file: percentiles over the files themselves (PERCENTILE.INC, as in the tool's other reports) whenever every
     // file is in the table, so the tiles, the histogram and the tables agree.
@@ -316,6 +360,18 @@
     return ab;
   }
 
+  // Blob versioning and the hierarchical namespace of the account, from the settings read with the Azure Monitor metrics
+  // (null: not read).
+  function versioningOf(bundle) {
+    const svc = (bundle.azureResource && bundle.azureResource.blobService) || (bundle.azureMetrics && bundle.azureMetrics.blobService), p = svc && svc.properties;
+    return p ? !!p.isVersioningEnabled : null;
+  }
+  function hnsOf(bundle) {
+    const a = (bundle.azureResource && bundle.azureResource.account) || (bundle.azureMetrics && bundle.azureMetrics.account), p = a && a.properties;
+    return p ? !!p.isHnsEnabled : null;
+  }
+  R.captureVersioning = versioningOf;
+
   R.captureAssess = function (bundle) {
     const run = bundle.run, D = data(bundle), plan = run.plan || {}, tgt = plan.targets || {};
     const info = R.tcInfo(run), focus = info.focus || 'mixed', app = appOf(run), App = cap(app);
@@ -329,9 +385,12 @@
     const t0ms = ms(run.startUtc), t1ms = ms(run.endUtc), filt = run.filter || {};
     // When the sub-tests ran (their markers) and how many files or documents were planned, against what Azure logged.
     const loggedCount = function (k) {
+      const has = D && D.hasDocOps;
       if (k === 'UPLOAD') return n(up.CommittedFiles) || 0;
       if (k === 'DOWNLOAD') return dv.documentsRead !== undefined ? n(dv.documentsRead) : NaN;
-      if (k === 'DEL') return dv.blobsDeleted !== undefined ? n(dv.blobsDeleted) : NaN;
+      if (k === 'MODIFY') return dv.documentsUpdated !== undefined ? n(dv.documentsUpdated) : has ? 0 : NaN;
+      if (k === 'RENAME') return dv.documentsRenamed !== undefined ? n(dv.documentsRenamed) : has ? 0 : NaN;
+      if (k === 'DEL') return dv.documentsDeleted !== undefined ? n(dv.documentsDeleted) : has ? 0 : dv.blobsDeleted !== undefined ? n(dv.blobsDeleted) : NaN;
       return NaN;
     };
     const withPlan = function (r) {
@@ -391,6 +450,7 @@
         if (ab.near) res.lines.push(['Hour before and after', ab.before || ab.after ? [ab.before ? side(ab.before, true) : '', ab.after ? side(ab.after, false) : ''].filter(Boolean).join('; ') : 'none']);
         if (!quiet) rec('warn', 'The sub-test "' + t.title + '" was ticked but not carried out in this window: no ' + what + ' from ' + app + ' reached the account' + (ab.metrics === 0 ? ' (Azure Monitor counted none)' : '') + '. Run it while a capture runs, or untick it.' + (marked ? ' Its Start was pressed: check that ' + app + ' uses ' + acct + '.' : ''));
       }
+      if (k === 'RENAME' && ab.state === 'notrun') res.meaning += ' If ' + app + ' keeps document names in its own database, renaming a document changes nothing in Azure Storage, so nothing is logged for it.';
       return res;
     };
     // Older analyses counted Azure's own services as the application's requests.
@@ -503,9 +563,20 @@
       A.cards.push({ label: 'Azure evidence', icon: 'log-analytics', value: val, sub: PL.int(D.requests) + ' requests counted' + (ev.hasMetrics ? ' \u00b7 ' + PL.pct(100 * ev.coverage, 0) + ' of Azure Monitor transactions logged' : ''), rating: level, why: why });
     };
 
+    // Documents updated or renamed: how many, and the time per save or rename.
+    const docCard = function (op) {
+      const T = D.doc(op), C = op === 'Update' ? D.doc('Update', 'Content replaced') || T : T;
+      if (!T || !(n(T.Ops) > 0)) return;
+      const ok = op === 'Rename' ? n(T.Ops) - (n(T.Failed) || 0) : n(T.DocsOk);
+      A.cards.push({ label: op === 'Update' ? 'Documents updated' : 'Documents renamed', icon: op === 'Update' ? 'edit' : 'rename', value: PL.int(ok), sub: PL.ms(n(C.Dur50)) + ' typical \u00b7 p95 ' + PL.ms(n(C.Dur95)) + (op === 'Update' ? ' per save' : ' per rename'), chip: { text: 'Measured', cls: 'r-info' },
+        why: op === 'Update' ? 'Saves of documents that were in the storage account before (new content or new properties), from the Azure Storage logs; the time per save runs from the first byte to the commit.' : 'Renames from the Azure Storage logs: a copy to the new name followed by a delete of the old name, or one Rename request; the time runs from the start of the copy to the end of the delete.' });
+    };
+
     const order = {
       upload: [function () { rateCard('upload', 'Upload throughput', 'upload', tgt.uploadMiBps); }, fileCard, function () { latCard('Upload'); }, serverCard, relCard, paceCard, evCard],
       download: [function () { rateCard('download', 'Download throughput', 'download', tgt.downloadMiBps); }, function () { latCard('Download'); }, serverCard, relCard, paceCard, evCard],
+      modify: [function () { docCard('Update'); }, function () { latCard('Upload', true); }, serverCard, relCard, evCard],
+      rename: [function () { docCard('Rename'); }, function () { latCard(null, true); }, serverCard, relCard, evCard],
       concurrency: [flightCard, function () { rateCard('upload', 'Upload throughput', 'upload', tgt.uploadMiBps); }, function () { rateCard('download', 'Download throughput', 'download', tgt.downloadMiBps); }, function () { latCard(null); }, relCard, paceCard, evCard],
       iops: [opsCard, function () { latCard(null); }, serverCard, flightCard, relCard, evCard],
       latency: [function () { latCard(null); }, serverCard, opsCard, relCard, paceCard, evCard],
@@ -521,6 +592,8 @@
       list = [];
       if (has('UPLOAD')) list.push(function () { rateCard('upload', 'Upload throughput', 'upload', tgt.uploadMiBps); });
       if (has('DOWNLOAD')) list.push(function () { rateCard('download', 'Download throughput', 'download', tgt.downloadMiBps); });
+      if (has('MODIFY')) list.push(function () { docCard('Update'); });
+      if (has('RENAME')) list.push(function () { docCard('Rename'); });
       if (has('CONCUR')) list.push(flightCard);
       if (has('IOPS')) list.push(opsCard);
       list.push(function () { latCard(null, !has('LAT')); });
@@ -537,14 +610,18 @@
     else if (!ev.settled) { tone = 'warn'; label = 'Logs still arriving'; }
     else if (A.targets.length) label = 'Meets the targets';
     const u = dv.upload, d = dv.download, getb = D.mainOp('Download'), uq = rateOf(dv, 'upload'), dq = rateOf(dv, 'download');
+    const docsRead = D.hasDocOps && dv.documentsRead > 0 ? n(dv.documentsRead) : 0, docDel = D.hasDocOps ? D.doc('Delete') : null;
     let title;
     if (focus === 'upload' && u) title = 'Uploaded ' + PL.int(n(up.CommittedFiles) || 0) + ' file' + (n(up.CommittedFiles) === 1 ? '' : 's') + ' (' + PL.bytes(u.bytes) + ') at ' + PL.mibps(uq.mibps) + (n(up.Dur50) >= 0 ? ', ' + PL.ms(n(up.Dur50)) + ' per file' : '');
-    else if (focus === 'download' && d) title = (dq.docs && dq.requests < d.requests ? 'Downloaded ' + PL.int(dq.requests) + ' document' + (dq.requests === 1 ? '' : 's') + ' (' + PL.bytes(dq.bytes) + ')' : 'Downloaded ' + PL.bytes(d.bytes) + ' in ' + PL.int(d.requests) + ' request' + (d.requests === 1 ? '' : 's')) + ' at ' + PL.mibps(dq.mibps) + (getb ? ', ' + PL.ms(n(getb.E2E50)) + ' typical' : '');
+    else if (focus === 'download' && d) title = (docsRead ? 'Downloaded or viewed ' + PL.int(docsRead) + ' document' + (docsRead === 1 ? '' : 's') + ' (' + PL.bytes(d.bytes) + ')' : dq.docs && dq.requests < d.requests ? 'Downloaded ' + PL.int(dq.requests) + ' document' + (dq.requests === 1 ? '' : 's') + ' (' + PL.bytes(dq.bytes) + ')' : 'Downloaded ' + PL.bytes(d.bytes) + ' in ' + PL.int(d.requests) + ' request' + (d.requests === 1 ? '' : 's')) + ' at ' + PL.mibps(dq.mibps) + (getb ? ', ' + PL.ms(n(getb.E2E50)) + ' typical' : '');
     else if (focus === 'concurrency') title = 'Up to ' + flight(dv.peakInFlight || 0) + ' requests at once, ' + PL.int(D.requests) + ' in total' + (u ? ', uploads ' + PL.mibps(uq.mibps) : '') + (d ? ', downloads ' + PL.mibps(dq.mibps) : '');
     else if (focus === 'iops') title = PL.int(dv.peakOpsPerSec || 0) + ' requests per second at peak, ' + PL.ms(n(D.overview.E2E50)) + ' typical';
     else if (focus === 'latency') title = 'Typical request ' + PL.ms(n(D.overview.E2E50)) + ', p95 ' + PL.ms(n(D.overview.E2E95));
     else if (focus === 'lookup' && D.mainOp('Lookup')) title = PL.int((tot.Lookup || {}).requests || 0) + ' listing and property requests, ' + PL.ms(n(D.mainOp('Lookup').E2E50)) + ' typical';
+    else if (focus === 'delete' && docDel && n(docDel.DocsOk) > 0) title = 'Deleted ' + PL.int(n(docDel.DocsOk)) + ' document' + (n(docDel.DocsOk) === 1 ? '' : 's') + ', ' + PL.ms(n(docDel.Dur50)) + ' per delete';
     else if (focus === 'delete' && D.mainOp('Delete')) title = PL.int((tot.Delete || {}).requests || 0) + ' deletes, ' + PL.ms(n(D.mainOp('Delete').E2E50)) + ' typical';
+    else if (focus === 'modify' && D.doc('Update')) { const T = D.doc('Update'), C = D.doc('Update', 'Content replaced') || T; title = 'Updated ' + PL.int(n(T.DocsOk)) + ' document' + (n(T.DocsOk) === 1 ? '' : 's') + ', ' + PL.ms(n(C.Dur50)) + ' per save'; }
+    else if (focus === 'rename' && D.doc('Rename')) { const T = D.doc('Rename'), ok = n(T.Ops) - (n(T.Failed) || 0); title = 'Renamed ' + PL.int(ok) + ' document' + (ok === 1 ? '' : 's') + ', ' + PL.ms(n(T.Dur50)) + ' per rename'; }
     else title = PL.int(D.requests) + ' requests' + (u ? ': uploads ' + PL.mibps(uq.mibps) : '') + (d ? (u ? ', ' : ': ') + 'downloads ' + PL.mibps(dq.mibps) : '') + (!u && !d ? ', ' + PL.ms(n(D.overview.E2E50)) + ' typical' : '');
     const sent = [];
     sent.push('In the window ' + winText + ', Azure Storage logged ' + PL.int(D.requests) + ' requests from ' + app + ' on ' + acct + ' (' + ((run.filter && run.filter.text) || 'every caller') + ').');
@@ -564,7 +641,7 @@
     const smallReq = PL.sum(smallRows, function (r) { return n(r.Requests) || 0; }), allReq = PL.sum(dsz, function (r) { return n(r.Requests) || 0; });
     if (d && !dq.docs && smallReq > 0 && smallReq < allReq && smallReq >= 0.5 * allReq) {
       const pk = peakRate(D, 'BytesOut', act);
-      A.points.push(['info', PL.int(smallReq) + ' of the ' + PL.int(allReq) + ' successful reads were small (under 64 KiB, ' + PL.bytes(PL.sum(smallRows, function (r) { return n(r.Bytes) || 0; })) + '): their speed is set by the time per request, not by bandwidth, so they lower the average download rate. The best ' + pk.seconds + ' seconds of downloads ran at ' + PL.mibps(pk.mibps) + '. For a throughput figure on whole documents alone, capture a Bulk retrieval test on its own.']);
+      A.points.push(['info', PL.int(smallReq) + ' of the ' + PL.int(allReq) + ' successful reads were small (under 64 KiB, ' + PL.bytes(PL.sum(smallRows, function (r) { return n(r.Bytes) || 0; })) + '): their speed is set by the time per request, not by bandwidth, so they lower the average download rate. The best ' + pk.seconds + ' seconds of downloads ran at ' + PL.mibps(pk.mibps) + '. For a throughput figure on whole documents alone, capture a Bulk download test on its own.']);
     }
     if (A.bott) A.points.push(['info', A.bott.text]);
     if (dv.peakOpsPerSec) A.points.push(['info', 'At its busiest ' + app + ' made ' + PL.int(dv.peakOpsPerSec) + ' requests in one second, with up to ' + flight(dv.peakInFlight || 0) + ' running at the same time.']);
@@ -585,34 +662,85 @@
       return { requests: PL.sum(rows, function (r) { return n(r.Requests) || 0; }), bytes: PL.sum(rows, function (r) { return n(r.Bytes) || 0; }), sumMs: PL.sum(rows, function (r) { return n(r.SumMs) || 0; }) };
     };
     const typical = function (o) { return o ? PL.ms(n(o.E2E50)) + ' typical \u00b7 p95 ' + PL.ms(n(o.E2E95)) : '-'; };
+    const plural = function (v, word, many) { return PL.int(v) + ' ' + (v === 1 ? word : many || word + 's'); };
     const subResult = function (k) {
       const t = R.TC_CAP[k], res = { id: k, title: t.title, icon: t.icon, seen: true, lines: [], section: 'Operations' };
       const unseen = function () { return absentResult(k, res); };
       const rated = function (target, ratio, whyTarget, whyNone) { return target ? { rating: X.rateRatio(ratio), why: whyTarget } : { chip: measured, why: whyNone }; };
       const lines = function (rows) { return rows.filter(function (r) { return r && r[1] !== undefined && r[1] !== null && r[1] !== ''; }); };
+      // Not carried out, with the reason the document operations give (state notrun), or an analysis made before them.
+      const notDone = function (value, meaning) { return Object.assign(res, { seen: false, section: 'Document operations', state: 'notrun', value: value, chip: { text: 'Not carried out', cls: 'r-na' }, meaning: meaning }); };
+      const again = function () { return Object.assign(res, { seen: false, section: '', state: 'pending', value: 'Analyse again', chip: { text: 'Analyse again', cls: 'r-na' }, meaning: 'This analysis was made before the tool told saves, renames and new uploads apart: press "Analyse now" to read the request logs again.' }); };
       if (k === 'UPLOAD') {
         const r = dv.upload, q = rateOf(dv, 'upload'), T = tot.Upload || {};
         if (!q) return unseen();
+        const rc = D.hasDocOps ? D.doc('Rename', 'Copied to the new name, original deleted') : null, rcN = rc ? n(rc.Ops) || 0 : 0;
         return Object.assign(res, rated(tgt.uploadMiBps, q.mibps / tgt.uploadMiBps, PL.pct(100 * q.mibps / tgt.uploadMiBps, 0) + ' of the ' + PL.mibps(tgt.uploadMiBps) + ' upload target.', 'No upload target in Settings.'), {
           value: PL.mibps(q.mibps), sub: PL.mbps(PL.toMbps(q.mibps)) + (q.docs ? ' for documents of 64 KiB or more' : ' while uploads were running'), section: 'Uploads (writes into Azure)',
           lines: lines([['Files', n(up.Files) > 0 ? PL.int(n(up.CommittedFiles)) + ' committed, ' + PL.bytes(r.bytes) + (n(up.MultiPart) ? ' (' + PL.int(n(up.MultiPart)) + ' in several parts)' : '') : PL.bytes(r.bytes)],
+            n(up.UpdatedFiles) > 0 ? ['New or replaced', plural(n(up.NewFiles), 'new document') + ', ' + PL.int(n(up.UpdatedFiles)) + ' replacing documents already stored (see Bulk modify)'] : null,
+            r.peakInFlight > 0 ? ['In parallel', 'up to ' + flight(r.peakInFlight) + ' uploads at once'] : null,
             n(up.Files) > 0 ? ['Time per file', PL.ms(n(up.Dur50)) + ' typical \u00b7 p95 ' + PL.ms(n(up.Dur95)) + ' \u00b7 slowest ' + PL.ms(n(up.DurMax))] : null,
-            ['Requests', PL.int(T.requests) + ' (' + opsText('Upload') + ')'], q.docs && q.requests < r.requests ? ['Every upload request', PL.mibps(r.mibps) + ' while any was running'] : null, ['Failed', PL.int(T.failed || 0)]]),
-          meaning: App + ' uploaded ' + PL.bytes(r.bytes) + ' at ' + PL.mibps(q.mibps) + (n(up.Dur50) >= 0 ? '; a typical file was committed ' + PL.ms(n(up.Dur50)) + ' after its first byte arrived.' : '.')
+            ['Requests', PL.int(T.requests) + ' (' + opsText('Upload') + ')' + (rcN ? '; ' + plural(rcN, 'copy', 'copies') + ' made by renames (see Bulk rename)' : '')], q.docs && q.requests < r.requests ? ['Every upload request', PL.mibps(r.mibps) + ' while any was running'] : null, ['Failed', PL.int(T.failed || 0)]]),
+          meaning: App + ' uploaded ' + PL.bytes(r.bytes) + ' at ' + PL.mibps(q.mibps) + (n(up.Dur50) >= 0 ? '; a typical file was committed ' + PL.ms(n(up.Dur50)) + ' after its first byte arrived' : '') + (r.peakInFlight >= 1.5 ? ', with up to ' + flight(r.peakInFlight) + ' uploads running at the same time.' : '.')
+        });
+      }
+      if (k === 'MODIFY') {
+        if (!D.hasDocOps) return again();
+        const T = D.doc('Update'), C = D.doc('Update', 'Content replaced'), P = D.doc('Update', 'Properties or metadata'), U = D.doc('Upload');
+        if (!T || !(n(T.Ops) > 0)) {
+          if (U && n(U.DocsOk) > 0) return notDone('No stored document changed', App + ' saved ' + plural(n(U.DocsOk), 'document') + ' in this window, but each one was new to the storage account: Azure logged no earlier request on it (in the window or the ' + LOOKBACK_DAYS + ' days before) and no save conditioned on its ETag. A save of a document last used more than ' + LOOKBACK_DAYS + ' days earlier looks like a new upload in the logs.');
+          return unseen();
+        }
+        const ver = versioningOf(bundle), saves = C ? n(C.Ops) : 0, props = P ? n(P.Ops) : 0, docs = n(T.DocsOk);
+        const verText = ver === true ? 'blob versioning is on, so Azure kept the previous content of each save as a version' + (saves ? ' (' + plural(saves, 'new version') + ')' : '') : ver === false ? 'blob versioning is off, so each save replaced the content without keeping the previous one' : '';
+        return Object.assign(res, { chip: measured, why: 'Saves of documents that were in the storage account before, from the Azure Storage logs.' }, {
+          value: plural(docs, 'document') + ' updated', sub: [saves ? plural(saves, 'save') + ' of new content' : '', props ? plural(props, 'change') + ' of properties' : ''].filter(Boolean).join(' \u00b7 '), section: 'Document operations',
+          lines: lines([C ? ['Content replaced', plural(saves, 'save') + ' of ' + plural(n(C.Docs), 'document') + ', ' + PL.bytes(n(C.Bytes))] : null,
+            C ? ['Time per save', PL.ms(n(C.Dur50)) + ' typical \u00b7 p95 ' + PL.ms(n(C.Dur95)) + ' \u00b7 slowest ' + PL.ms(n(C.DurMax))] : null,
+            P ? ['Properties or metadata', plural(props, 'change') + ', ' + PL.ms(n(P.Dur50)) + ' typical'] : null,
+            ['Versions', verText ? cap(verText) : 'Not known: fetch the Azure Monitor metrics again to read the blob service settings'],
+            ['Failed', PL.int(n(T.Failed) || 0)]]),
+          meaning: App + ' saved changes to ' + plural(docs, 'document') + ' that ' + (docs === 1 ? 'was' : 'were') + ' already in the storage account' + (C ? '; a typical save took ' + PL.ms(n(C.Dur50)) + ' from the first byte to the commit' : '') + (verText ? '; ' + verText : '') + '.'
+        });
+      }
+      if (k === 'RENAME') {
+        if (!D.hasDocOps) return again();
+        const T = D.doc('Rename'), cp = D.doc('Upload', 'Copy of another document');
+        if (!T || !(n(T.Ops) > 0)) {
+          if (cp && n(cp.Ops) > 0) return notDone('Copies, not renames', App + ' copied ' + plural(n(cp.Ops), 'document') + ' to a new name but did not delete the original within 15 minutes: copies, not renames.');
+          // Uploads or deletes that never paired into a rename: the application wrote and removed documents, but renamed none.
+          const U = D.doc('Upload'), Dl = D.doc('Delete'), wN = U ? n(U.DocsOk) || 0 : 0, dN = Dl ? n(Dl.DocsOk) || 0 : 0;
+          if (wN || dN) return notDone('No rename found', App + ' ' + [wN ? 'uploaded ' + plural(wN, 'document') : '', dN ? 'deleted ' + plural(dN, 'document') : ''].filter(Boolean).join(' and ') + ' in this window, but no copy to a new name was followed by a delete of the original within 15 minutes, and no Rename request was logged: no document was renamed in Azure Storage. If ' + app + ' keeps document names in its own database, renaming a document changes nothing in Azure Storage.');
+          return unseen();
+        }
+        const ok = n(T.Ops) - (n(T.Failed) || 0), nat = D.doc('Rename', 'Renamed in place'), viaCopy = D.doc('Rename', 'Copied to the new name, original deleted');
+        const ex = (D.renames || []).slice(0, 2).map(function (r) { return renameText(r.Src, r.Dest); });
+        return Object.assign(res, { chip: measured, why: 'Renames from the Azure Storage logs: a copy to the new name followed by a delete of the old one, or one Rename request.' }, {
+          value: plural(ok, 'document') + ' renamed', sub: viaCopy && !nat ? 'copied to the new name, then the original deleted' : nat && !viaCopy ? 'renamed in place (hierarchical namespace)' : 'by copy and delete, and in place', section: 'Document operations',
+          lines: lines([['Time per rename', PL.ms(n(T.Dur50)) + ' typical \u00b7 p95 ' + PL.ms(n(T.Dur95)) + ' \u00b7 slowest ' + PL.ms(n(T.DurMax))],
+            viaCopy ? ['Copy, then delete', plural(n(viaCopy.Ops), 'rename') + ' (' + plural(n(viaCopy.Requests), 'request') + ')'] : null,
+            nat ? ['Renamed in place', PL.int(n(nat.Ops) - (n(nat.Failed) || 0))] : null,
+            ex.length ? ['For example', ex.join('; ')] : null, ['Failed', PL.int(n(T.Failed) || 0)]]),
+          meaning: App + ' renamed ' + plural(ok, 'document') + '; a typical rename took ' + PL.ms(n(T.Dur50)) + (viaCopy ? ', from the start of the copy to the end of the delete of the old name' : '') + '.'
         });
       }
       if (k === 'DOWNLOAD') {
         const r = dv.download, q = rateOf(dv, 'download'), T = tot.Download || {};
         if (!q) return unseen();
         const docs = sizeSum('Download', function (b) { return b >= 2; }), small = sizeSum('Download', function (b) { return b === 1; }), pk = peakRate(D, 'BytesOut', act);
+        // Documents downloaded or viewed, of any size, each counted once; reads of an earlier version are counted apart.
+        const rd = D.hasDocOps ? D.doc('Read', 'Content (download or view)') : null, vr = D.hasDocOps ? D.doc('Version', 'Earlier version read') : null;
+        const docN = D.hasDocOps ? (rd ? n(rd.DocsOk) || 0 : 0) : null, vrN = vr ? n(vr.Ops) || 0 : 0;
         return Object.assign(res, rated(tgt.downloadMiBps, q.mibps / tgt.downloadMiBps, PL.pct(100 * q.mibps / tgt.downloadMiBps, 0) + ' of the ' + PL.mibps(tgt.downloadMiBps) + ' download target.', 'No download target in Settings.'), {
           value: PL.mibps(q.mibps), sub: PL.mbps(PL.toMbps(q.mibps)) + (q.docs ? ' for documents of 64 KiB or more' : ' while downloads were running'), section: 'Downloads (reads out of Azure)',
           lines: lines([['Reads', PL.int(T.requests) + ' (' + opsText('Download') + '), ' + PL.bytes(r.bytes)],
-            docs.requests ? ['Documents (64 KiB or more)', PL.int(docs.requests) + ', ' + PL.bytes(docs.bytes) + ', ' + PL.ms(docs.sumMs / docs.requests) + ' each on average'] : null,
+            docN !== null ? ['Documents', plural(docN, 'document') + ' downloaded or viewed, each counted once' + (vrN ? '; ' + plural(vrN, 'read') + ' of an earlier version' : '')] : null,
+            docs.requests ? ['Reads of 64 KiB or more', PL.int(docs.requests) + ', ' + PL.bytes(docs.bytes) + ', ' + PL.ms(docs.sumMs / docs.requests) + ' each on average'] : null,
             small.requests ? ['Small reads (under 64 KiB)', PL.int(small.requests) + ', ' + PL.bytes(small.bytes)] : null,
             q.docs && q.requests < r.requests ? ['Every read', PL.mibps(r.mibps) + ' while any was running'] : null,
             ['Time per read', typical(D.mainOp('Download'))], ['Best ' + pk.seconds + ' seconds', PL.mibps(pk.mibps)], ['Failed', PL.int(T.failed || 0)]]),
-          meaning: App + ' downloaded ' + PL.bytes(r.bytes) + (q.docs && q.requests < r.requests ? '; its ' + PL.int(q.requests) + ' documents came at ' + PL.mibps(q.mibps) + ', while the ' + PL.int(small.requests) + ' small reads are limited by the time per request, not by bandwidth.' : ' at ' + PL.mibps(q.mibps) + ' while downloads were running' + (small.requests > docs.requests ? '; most reads were small, which lowers the average rate (the best ' + pk.seconds + ' seconds ran at ' + PL.mibps(pk.mibps) + ').' : '.'))
+          meaning: App + ' downloaded ' + PL.bytes(r.bytes) + (docN ? ' from ' + plural(docN, 'document') : '') + (q.docs && q.requests < r.requests ? '; its ' + PL.int(q.requests) + ' reads of 64 KiB or more came at ' + PL.mibps(q.mibps) + ', while the ' + PL.int(small.requests) + ' small reads are limited by the time per request, not by bandwidth.' : ' at ' + PL.mibps(q.mibps) + ' while downloads were running' + (small.requests > docs.requests ? '; most reads were small, which lowers the average rate (the best ' + pk.seconds + ' seconds ran at ' + PL.mibps(pk.mibps) + ').' : '.'))
         });
       }
       if (k === 'CONCUR') {
@@ -663,6 +791,19 @@
       if (k === 'DEL') {
         const T = tot.Delete, o = D.mainOp('Delete');
         if (!T || !T.requests || !o) return unseen();
+        // With the document operations: the documents deleted on their own, apart from the deletes that complete a rename
+        // and those of earlier versions.
+        const dd = D.hasDocOps ? D.doc('Delete') : null, rn = D.hasDocOps ? D.doc('Rename', 'Copied to the new name, original deleted') : null, vd = D.hasDocOps ? D.doc('Version', 'Earlier version deleted') : null;
+        const also = [rn ? plural(n(rn.Ops), 'delete') + ' completing a rename' : '', vd ? plural(n(vd.Ops), 'delete') + ' of an earlier version or snapshot' : ''].filter(Boolean).join(', ');
+        if (D.hasDocOps && !dd) return notDone('No document deleted', 'The ' + plural(T.requests, 'delete request') + ' of ' + app + ' in this window ' + (T.requests === 1 ? 'was' : 'were') + ' ' + (also || 'not deletes of documents') + ': no document was deleted on its own.');
+        if (dd) {
+          const docs = n(dd.DocsOk);
+          return Object.assign(res, { chip: measured, why: 'Deletes of documents, timed by Azure Storage.' }, {
+            value: plural(docs, 'document') + ' deleted', sub: PL.ms(n(dd.Dur50)) + ' typical \u00b7 p95 ' + PL.ms(n(dd.Dur95)), section: 'Document operations',
+            lines: lines([['Requests', opsText('Delete')], also ? ['Counted elsewhere', also] : null, ['Azure Storage processing', PL.ms(n(o.Srv50)) + ' typical'], ['Failed', PL.int(n(dd.Failed) || 0)]]),
+            meaning: App + ' deleted ' + plural(docs, 'document') + '; a typical delete took ' + PL.ms(n(dd.Dur50)) + '.'
+          });
+        }
         return Object.assign(res, { chip: measured, why: 'Deletes, timed by Azure Storage.' }, {
           value: PL.int(T.requests) + ' delete' + (T.requests === 1 ? '' : 's'), sub: typical(o),
           lines: lines([['Requests', opsText('Delete')], ['Azure Storage processing', PL.ms(n(o.Srv50)) + ' typical'], ['Failed', PL.int(T.failed || 0)]]),
@@ -680,11 +821,16 @@
       const q = k === 'UPLOAD' ? rateOf(dv, 'upload') : k === 'DOWNLOAD' ? rateOf(dv, 'download') : null;
       if (q) put(k === 'UPLOAD' ? 'uploadMiBps' : 'downloadMiBps', q.mibps, q.docs ? 'documents of 64 KiB or more' : 'while ' + (k === 'UPLOAD' ? 'uploads' : 'downloads') + ' were running');
       const o = kinds ? D.mainOp(kinds[0]) : null;
-      if (k === 'UPLOAD' && n(up.Files) > 0) put('p95Ms', n(up.Dur95), 'time per file, first byte to commit');
+      // Saves, renames and document deletes: per document operation, from the document operations.
+      const docOp = D.hasDocOps ? { MODIFY: 'Update', RENAME: 'Rename', DEL: 'Delete' }[k] : null, dT = docOp ? D.doc(docOp) : null;
+      const dC = dT && k === 'MODIFY' ? D.doc('Update', 'Content replaced') || dT : dT;
+      if (dC) put('p95Ms', n(dC.Dur95), { MODIFY: 'time per save, first byte to commit', RENAME: 'time per rename, copy to delete', DEL: 'per delete of a document' }[k]);
+      else if (k === 'UPLOAD' && n(up.Files) > 0) put('p95Ms', n(up.Dur95), 'time per file, first byte to commit');
       else if (o) put('p95Ms', n(o.E2E95), 'per request: ' + opName(o.OperationName));
       else put('p95Ms', n(D.overview.E2E95), 'per request, every request of ' + app);
       put('opsPerSec', n(dv.peakOpsPerSec), 'peak, by the second each request completed');
-      if (T.requests) put('errorPct', 100 * T.failed / T.requests, 'of ' + PL.int(T.requests) + ' ' + (kinds ? SUB_WHAT[k] : 'requests'));
+      if (dT && n(dT.Ops) > 0) put('errorPct', 100 * (n(dT.Failed) || 0) / n(dT.Ops), 'of ' + PL.int(n(dT.Ops)) + ' ' + { MODIFY: 'saves and property changes', RENAME: 'renames', DEL: 'document deletes' }[k]);
+      else if (T.requests) put('errorPct', 100 * T.failed / T.requests, 'of ' + PL.int(T.requests) + ' ' + (kinds ? SUB_WHAT[k] : 'requests'));
       put('throttled', n(dv.throttled) || 0, 'every request of ' + app + ' in the window');
       const p = n((run.planned || {})[k]), got = loggedCount(k);
       if (p > 0 && !isNaN(got)) put('plannedPct', 100 * got / p, PL.int(got) + ' of ' + PL.int(p) + ' planned');
@@ -782,6 +928,7 @@
     }
     const dv = D.derived, tot = kindTotals(D), errs = A.errors, up = D.uploads || {};
     doc.appendChild(subTestSection(A));
+    if (D.hasDocOps) doc.appendChild(docOpsSection(D, run, bundle));
 
     // 1. Key results
     const s1 = section('1', 'Key results', 'What ' + appText + ' did on the storage account in the window, as Azure Storage logged it.');
@@ -902,10 +1049,10 @@
 
     // 4. Uploads
     if (n(up.Files) > 0) {
-      const s4 = section('4', 'Uploads (writes into Azure)', 'One row per blob ' + appText + ' wrote: from the first byte Azure Storage received for it to the commit (Put Blob, or Put Block List after the blocks).');
+      const s4 = section('4', 'Uploads (writes into Azure)', 'One row per upload ' + appText + ' made: the requests that saved one version of a blob, from the first byte Azure Storage received for it to the commit (Put Blob, or Put Block List after the blocks). A document saved twice counts twice.');
       const files = D.uploadFiles;
       s4.appendChild(balance(h('div', { class: 'rpt-kpis' },
-        kpi('Files committed', PL.int(n(up.CommittedFiles)) + ' / ' + PL.int(n(up.Files)), n(up.MultiPart) ? PL.int(n(up.MultiPart)) + ' uploaded in blocks' : 'each in one request', n(up.CommittedFiles) < n(up.Files) ? 'warn' : 'ok'),
+        kpi('Files committed', PL.int(n(up.CommittedFiles)) + ' / ' + PL.int(n(up.Files)), (up.NewFiles !== undefined ? PL.int(n(up.NewFiles)) + ' new, ' + PL.int(n(up.UpdatedFiles)) + ' replacing stored documents' + (n(up.MultiPart) ? ' \u00b7 ' : '') : '') + (n(up.MultiPart) ? PL.int(n(up.MultiPart)) + ' uploaded in blocks' : up.NewFiles !== undefined ? '' : 'each in one request'), n(up.CommittedFiles) < n(up.Files) ? 'warn' : 'ok'),
         kpi('Data', PL.bytes(n(up.Bytes)), uq ? PL.mibps(uq.mibps) + (uq.docs && uq.requests < dv.upload.requests ? ' for documents of 64 KiB or more, ' + PL.mibps(dv.upload.mibps) + ' for every upload' : ' while uploading') : ''),
         kpi('Time per file', PL.ms(n(up.Dur50)) + ' p50', 'p95 ' + PL.ms(n(up.Dur95)) + ' \u00b7 p99 ' + PL.ms(n(up.Dur99)), 'accent'),
         kpi('Slowest file', PL.ms(n(up.DurMax)), 'average ' + PL.ms(n(up.DurAvg))),
@@ -926,8 +1073,9 @@
         { label: 'Requests', value: function (x) { return PL.int(n(x.Requests)); }, num: true },
         { label: 'Time', value: function (x) { return PL.ms(n(x.DurMs)); }, sort: function (x) { return n(x.DurMs); }, num: true },
         { label: 'MiB/s', value: function (x) { return n(x.DurMs) > 0 ? PL.num(n(x.Bytes) / PL.MiB / (n(x.DurMs) / 1000), 2) : '-'; }, num: true },
+        files.length && files[0].Update !== undefined ? { label: 'Saved as', value: function (x) { return x.Update === true ? 'update' : 'new document'; } } : null,
         { label: 'Committed (UTC)', value: function (x) { return x.Committed ? PL.utc(x.Committed, true) : 'not committed'; } }
-      ], files.slice().sort(function (a, b) { return (n(b.DurMs) || 0) - (n(a.DurMs) || 0); }).slice(0, 20), { compact: true })));
+      ].filter(Boolean), files.slice().sort(function (a, b) { return (n(b.DurMs) || 0) - (n(a.DurMs) || 0); }).slice(0, 20), { compact: true })));
       s4.appendChild(sizeTable(D, 'Upload'));
       if (files.length < n(up.Files)) s4.appendChild(note('The table and chart show the first ' + PL.int(files.length) + ' of ' + PL.int(n(up.Files)) + ' files; the statistics above count every file.', 'info'));
       doc.appendChild(s4);
@@ -1100,7 +1248,70 @@
         r.section ? h('div', { class: 'rpt-subtest-f' }, 'Detail: section "' + r.section + '"') : null));
     });
     sec.appendChild(balance(grid, 3));
-    sec.appendChild(note('Every capture also reports, whichever sub-tests are ticked: activity over time, reliability (errors and throttling), the callers that were counted, whether the logs are complete, and Azure Monitor evidence (ingress, egress, transactions by API and latency per minute).', 'info'));
+    sec.appendChild(note('Every capture also reports, whichever sub-tests are ticked: the document operations (uploads, downloads and views, updates, versions, renames and deletes), activity over time, reliability (errors and throttling), the callers that were counted, whether the logs are complete, and Azure Monitor evidence (ingress, egress, transactions by API and latency per minute).', 'info'));
+    return sec;
+  }
+
+  // What the application did with documents, operation by operation, as Azure Storage recorded it: the operations an
+  // application team names (R.DOC_OPS), each with the requests that make it up.
+  function docOpsSection(D, run, bundle) {
+    const app = appOf(run), acct = (run.target && run.target.accountName) || 'the account', ver = versioningOf(bundle), hns = hnsOf(bundle);
+    const sec = section('', 'Document operations', 'What ' + app + ' did with documents in the window, operation by operation, as Azure Storage recorded it. Every request on a document is matched to the operation it belongs to: an upload of a new document, a download or view, an update, a request on an earlier version, a rename or a delete.');
+    const s = function (v) { return v === 1 ? '' : 's'; };
+    const tiles = h('div', { class: 'rpt-kpis' });
+    R.DOC_OPS.forEach(function (d) {
+      const t = D.doc(d.op), ops = t ? n(t.Ops) : 0;
+      let value = 'None', sub = 'none in this window';
+      if (t && d.op === 'Read') {
+        const c = D.doc('Read', 'Content (download or view)'), p = D.doc('Read', 'Properties only'), cn = c ? n(c.Ops) : 0;
+        value = PL.int(cn) + ' read' + s(cn);
+        sub = (c ? PL.int(n(c.Docs)) + ' document' + s(n(c.Docs)) + ' \u00b7 ' + PL.ms(n(c.Dur50)) + ' typical' : 'no content read') + (p ? ' \u00b7 ' + PL.int(n(p.Ops)) + ' property read' + s(n(p.Ops)) : '');
+      }
+      else if (t && d.op === 'Version') { value = PL.int(ops) + ' request' + s(ops); sub = 'on ' + PL.int(n(t.Docs)) + ' document' + s(n(t.Docs)) + ' or listing' + s(n(t.Docs)); }
+      else if (t) {
+        const ok = d.op === 'Rename' ? ops - (n(t.Failed) || 0) : n(t.DocsOk), c = d.op === 'Update' ? D.doc('Update', 'Content replaced') || t : t;
+        value = PL.int(ok) + ' document' + s(ok);
+        sub = PL.ms(n(c.Dur50)) + ' typical per ' + { Upload: 'upload', Update: 'save', Rename: 'rename', Delete: 'delete' }[d.op] + (n(t.Failed) ? ' \u00b7 ' + PL.int(n(t.Failed)) + ' failed' : '');
+      }
+      if (d.op === 'Version' && ver !== null) sub += ' \u00b7 versioning ' + (ver ? 'on' : 'off');
+      tiles.appendChild(kpi(d.label, value, sub, t ? 'accent' : null));
+    });
+    sec.appendChild(balance(tiles, 3));
+    const rows = [];
+    R.DOC_OPS.forEach(function (d) {
+      const list = D.docOps.filter(function (r) { return r.Op === d.op && r.Detail !== '*'; });
+      if (!list.length) rows.push({ def: d, first: true, none: true });
+      list.forEach(function (r, i) { rows.push({ def: d, first: i === 0, r: r }); });
+    });
+    const val = function (f) { return function (x) { return x.none ? (f === 'detail' ? 'none in this window' : '') : f(x.r); }; };
+    sec.appendChild(card('By operation', table([
+      { label: 'Document operation', render: function (x) { return x.first ? h('span', { class: 'rpt-op' }, R.ico(x.def.icon, 16), ' ', x.def.label) : '\u00a0'; }, value: function (x) { return x.first ? x.def.label : ''; } },
+      { label: 'As Azure Storage recorded it', value: function (x) { return x.none ? 'none in this window' : x.r.Detail; } },
+      { label: 'Operations', value: val(function (r) { return PL.int(n(r.Ops)); }), num: true },
+      { label: 'Documents', value: val(function (r) { return r.Detail === 'Versions listed' ? '-' : PL.int(n(r.Docs)); }), num: true },
+      { label: 'Requests', value: val(function (r) { return PL.int(n(r.Requests)); }), num: true },
+      { label: 'Data', value: val(function (r) { return n(r.Bytes) > 0 ? PL.bytes(n(r.Bytes)) : '-'; }), num: true },
+      { label: 'Typical', value: val(function (r) { return PL.ms(n(r.Dur50)); }), num: true, title: 'Per operation: an upload or save from its first byte to the commit, a rename from the start of the copy to the end of the delete, otherwise per request' },
+      { label: 'p95', value: val(function (r) { return PL.ms(n(r.Dur95)); }), num: true },
+      { label: 'Failed', value: val(function (r) { return PL.int(n(r.Failed) || 0); }), num: true }
+    ], rows, { compact: true, sortable: false, rowClass: function (x) { return x.none ? 'muted' : x.first ? 'rpt-group' : null; } })));
+    sec.appendChild(card('How Azure Storage records each operation', table([
+      { label: 'Document operation', render: function (d) { return h('span', { class: 'rpt-op' }, R.ico(d.icon, 16), ' ', d.label); }, value: function (d) { return d.label; } },
+      { label: 'Requests to Azure Storage', value: function (d) { return d.azure; }, cls: 'wrap' },
+      { label: 'Sub-test', value: function (d) { return R.TC_CAP[d.sub].title; } }
+    ], R.DOC_OPS, { compact: true, sortable: false })));
+    if (D.renames.length) sec.appendChild(card('Renames' + (D.renames.length >= 500 ? ' (first 500)' : ''), table([
+      { label: 'From', value: function (r) { return r.Src ? blobOf(r.Src) : '(renamed in place)'; }, cls: 'mono small wrap' },
+      { label: 'To', value: function (r) { return blobOf(r.Dest); }, cls: 'mono small wrap' },
+      { label: 'Started (UTC)', value: function (r) { return PL.utc(r.Start, true); } },
+      { label: 'Took', value: function (r) { return PL.ms(n(r.DurMs)); }, sort: function (r) { return n(r.DurMs); }, num: true },
+      { label: 'How', value: function (r) { return r.Native === true || r.Native === 'True' ? 'Rename request' : 'Copy, then delete'; } }
+    ], D.renames, { compact: true, limit: 20 })));
+    sec.appendChild(note('How the tool tells the operations apart. A save counts as an update when the document was already in the storage account: Azure logged a successful request on it before the save (by any caller, in the window or the ' + LOOKBACK_DAYS + ' days before) and the latest of those was not a delete, or the save was conditioned on the document\'s ETag (If-Match); otherwise it is an upload of a new document. Blocks belong to the commit that follows them. A rename is a copy to a new name followed by a delete of the original within 15 minutes (Azure\'s own record of the copy names its source) or, with a hierarchical namespace, one Rename request. A request on an earlier version or snapshot names it in its address. A download and a view are the same request (Get Blob), so they are counted together; if the application keeps document names in its own database, a rename there changes nothing in Azure Storage.', 'info'));
+    sec.appendChild(note(ver === true ? 'Blob versioning is on for ' + acct + ': every update kept the previous content of the document as a version, which the application can read or restore.'
+      : ver === false ? 'Blob versioning is off for ' + acct + ': an update replaces the content and the previous content is not kept, unless the application creates snapshots or saves versions under their own names (those count as uploads of new documents).'
+      : 'Whether blob versioning is on was not read: fetch the Azure Monitor metrics again (they read the blob service settings).', ver === null ? 'warn' : 'info'));
+    if (hns === true) sec.appendChild(note('The account has a hierarchical namespace (Azure Data Lake Storage): a rename through the Data Lake endpoint is one request.', 'info'));
     return sec;
   }
 

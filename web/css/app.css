@@ -156,6 +156,16 @@ hr.sep { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
 .subtest .st-body b { font-size: 13.5px; color: var(--ink); }
 .subtest .st-text { font-size: 12.5px; color: var(--ink2); }
 .subtest .st-metrics { font-size: 11.5px; color: var(--ink3); }
+.doc-ops > summary { list-style: none; cursor: pointer; }
+.doc-ops > summary::-webkit-details-marker { display: none; }
+.doc-ops > summary h2::after { content: 'Hide'; margin-left: auto; font-size: 12px; font-weight: 600; color: var(--blue); }
+.doc-ops:not([open]) > summary h2::after { content: 'Show'; }
+.doc-ops:not([open]) > summary .sub { margin-bottom: 0; }
+.doc-ops-grid { margin-top: 4px; align-items: start; }
+.doc-ops-tbl td { vertical-align: top; }
+.doc-ops-tbl td.small { font-size: 12px; color: var(--ink2); }
+.doc-op { display: inline-flex; align-items: center; gap: 7px; }
+.doc-op .pli { flex: 0 0 auto; }
 .mk-rows { display: grid; gap: 6px; }
 .mk-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mk-row .mk-name { display: inline-flex; align-items: center; gap: 6px; min-width: 210px; font-size: 13px; font-weight: 600; color: var(--ink2); }

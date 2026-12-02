@@ -14,7 +14,7 @@ Read-only. Nothing to install. Nothing deployed.
 ![Deploys: nothing](https://img.shields.io/badge/deploys-nothing-2ea44f)
 ![PowerShell 5.1 and 7+](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
-![Version 1.4.0](https://img.shields.io/badge/version-1.4.0-6f42c1)
+![Version 1.5.0](https://img.shields.io/badge/version-1.5.0-6f42c1)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -94,11 +94,14 @@ That is the kind of answer the tool is built for: a number, the reason behind it
 - **Eight test types**, from bulk retrieval to latency, IOPS and parallelism sweeps (see [Tests it performs](#tests-it-performs)).
 - **On-premises baseline:** the same read tests against a local folder or UNC share, for a like-for-like comparison.
 - **App-driven tests (activity capture):** testers use your own application as usual, and the tool reads what Azure
-  recorded for that time window. Tick the sub-tests the testers do (bulk upload, bulk retrieval, concurrent operations,
-  many small operations, response time, listing and search, delete): the report gives one result per sub-test, plus
-  uploads and downloads, time per file, requests per second, requests in flight, response times and errors, filtered
-  to the application's servers. It sends nothing to the storage account, so it runs on any computer with an Azure
-  sign-in.
+  recorded for that time window. Tick the sub-tests the testers do (bulk upload, bulk download, bulk modify, bulk
+  rename, bulk delete, concurrent operations, many small operations, response time, listing and search): the report
+  gives one result per sub-test, plus uploads and downloads, time per file, requests per second, requests in flight,
+  response times and errors, filtered to the application's servers. It sends nothing to the storage account, so it
+  runs on any computer with an Azure sign-in.
+- **Document operations:** every upload, download or view, update (edit or modify), version, rename and delete the
+  application performs is recognised in Azure's request logs and counted per document, with its time and result (see
+  [Document operations](#document-operations-what-a-capture-records)).
 - **Live view of an app-driven test:** while a capture runs, the page shows what Azure has recorded so far, about one
   to two minutes behind: a lane per sub-test with Start and Finish buttons, a timer and the requests Azure logged for
   it, optional planned numbers with a progress bar (for example 37 of 50 files saved), the latest requests with their
@@ -176,16 +179,52 @@ sub-tests per capture; the report gives each its own result, next to the overall
 
 | Sub-test | The question it answers | What you get |
 | --- | --- | --- |
-| **Bulk upload** | How fast does the application upload a batch of documents? | Upload throughput, files and sizes, time per file from first byte to commit, Put Blob and Put Block times, failed uploads |
-| **Bulk retrieval** | How fast does the application retrieve documents? | Download throughput, documents and sizes, time per read, small reads, failed reads |
+| **Bulk upload** | How fast does the application upload a batch of documents? | Upload throughput, files and sizes (new documents and replacements apart), time per file from first byte to commit, uploads in parallel, Put Blob and Put Block times, failed uploads |
+| **Bulk download** | How fast does the application download or open (view) documents? | Download throughput, documents and sizes, time per read, small reads, failed reads |
+| **Bulk modify** | How fast does the application save changes to existing documents? | Documents updated, time per save from first byte to commit, data written, property changes, versions, failed saves |
+| **Bulk rename** | How fast does the application rename (or move) documents? | Documents renamed, time per rename from copy to delete, how each rename was done, examples, failed renames |
+| **Bulk delete** | How quickly does the application delete documents? | Documents deleted, time per delete, deletes counted elsewhere (renames, earlier versions), failed deletes |
 | **Concurrent operations** | Does the application hold up when several users work at the same time? | Requests in flight, throughput and response time under load, throttling |
 | **Many small operations (IOPS)** | How many requests per second does the application make? | Requests per second (peak, p95, average), the busiest second, share of small requests |
 | **Response time (latency)** | How long does each request of the application take? | Request time p50, p95 and p99, Azure Storage processing time, network and transfer share |
 | **Listing, search and properties** | How quickly do listings, searches and property reads answer? | Requests by operation, time per request, Azure Storage processing time |
-| **Delete and clean-up** | How quickly does the application delete documents? | Deletes, time per delete, failed deletes |
 
 Every capture also reports activity over time, reliability (errors and throttling), the callers that were counted,
 whether the logs are complete, and Azure Monitor evidence (ingress, egress, transactions by API, latency per minute).
+
+### Document operations: what a capture records
+
+An application team describes its tests as operations on documents. Each one reaches Azure Storage as one or more
+requests, which Azure records in its request logs; the capture turns them back into document operations, counts each
+document once per operation, and reports the time each operation took and whether it succeeded.
+
+| Application operation | How Azure Storage records it | Where the report shows it |
+| --- | --- | --- |
+| **Upload a document** | Put Blob, or Put Block for each part and Put Block List to save it (Copy Blob for a copy) on a document that was not stored before | Bulk upload (every file saved, the new documents and the replacements counted apart) |
+| **Download or view (fetch) a document** | Get Blob: a download and a view are the same request to Azure Storage (the application decides whether the user saves the content or sees it); Get Blob Properties when only the properties are read | Bulk download |
+| **Update a document (edit or modify)** | Put Blob or Put Block List on a document that was there before (Azure's logs show it existed: the latest successful request on it, in the window or the 7 days before, was not a delete, or the save was conditioned on its ETag), or Set Blob Metadata or Properties for a change of its properties | Bulk modify |
+| **A different version** | With blob versioning on, each update keeps the previous content as a version. A request on an earlier version or snapshot names it; Snapshot Blob creates a snapshot; Copy Blob from a version restores it | Bulk modify (versions) |
+| **Rename a document** | Blob storage has no rename: Copy Blob to the new name, then Delete Blob of the old one within 15 minutes (one Rename request with a hierarchical namespace). Azure's own record of the copy names the original | Bulk rename (the copy is not counted as an uploaded document, nor the delete as a deleted one) |
+| **Delete a document** | Delete Blob, other than the delete that completes a rename or deletes an earlier version | Bulk delete |
+
+The tests an application team runs, and the sub-test to tick for each:
+
+| Application test | Sub-test to tick | The report gives |
+| --- | --- | --- |
+| Bulk upload | Bulk upload | Upload throughput, files saved and time per file |
+| Multiple documents uploaded at once | Bulk upload | How many uploads ran in parallel, time per file |
+| Downloading documents | Bulk download | Time per document |
+| Bulk download | Bulk download | Download throughput, documents read |
+| Bulk modify | Bulk modify | Documents updated, time per save, versions |
+| Bulk rename | Bulk rename | Documents renamed, time per rename |
+| Bulk delete | Bulk delete | Documents deleted, time per delete |
+
+The capture page shows both tables before a test starts, the live view has a lane per sub-test with the documents
+uploaded, read, updated, renamed or deleted so far, and the report adds a **Document operations** section: every
+operation and its details (for example a new document, a copy, content replaced, properties only, a snapshot), the
+documents, requests, data, time per operation (typical, p95, slowest) and failures, the renames with the old and the
+new name, and how Azure Storage records each operation. If the application keeps document names in its own database,
+a rename changes nothing in Azure Storage, and the report says so when it finds no rename.
 
 <details>
 <summary><b>How an application activity capture works</b></summary>
@@ -197,8 +236,8 @@ whether the logs are complete, and Azure Monitor evidence (ingress, egress, tran
    they work, or enter the time window afterwards. *Find activity* shows when the account was busy and who called it.
 3. **Follow it live.** Each sub-test has a lane that says what to do in the application and what Azure records for it.
    Press Start and Finish as the testers begin and end it: the lane shows the time it took and the requests Azure
-   logged, with files saved, documents read, deletes, requests per second and response time, and the planned against
-   the logged number. The latest requests, the failed ones, the callers and the tool's own calls are listed below.
+   logged, with files saved, documents read, updated, renamed and deleted, requests per second and response time, and
+   the planned against the logged number. The latest requests, the failed ones, the callers and the tool's own calls are listed below.
    Requests appear about one to two minutes after they happen, because Azure publishes its logs with a short delay.
 4. **Filter to the application.** Count every caller, or only the application's servers by caller IP address (prefix
    or range), identity, authentication type, user agent, container or blob path. The tool's own requests and Azure's
@@ -432,7 +471,7 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
 
 ### Proof of concept: plan, evidence and sign-off
 
-1. Open **PoC scorecard** (step 7) and start a plan with the 7 app-driven sub-tests, the 5 tool-driven read tests,
+1. Open **PoC scorecard** (step 7) and start a plan with the 9 app-driven sub-tests, the 5 tool-driven read tests,
    both, or an empty plan. Each test case has acceptance criteria (for example upload at least 8 MiB/s, p95 at most
    200 ms, error rate at most 1%, time at target at least 90%), an owner and notes.
 2. Run the tests and captures, then link each run to its case (the quick links suggest runs by tag and sub-test). The

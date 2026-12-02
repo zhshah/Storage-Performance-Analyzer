@@ -1122,7 +1122,7 @@
       step('2', '#/targets', 'Connect storage targets', 'Azure Blob container (key, SAS or Entra ID, read access is enough) and optionally an on-premises path for a baseline.', az ? tag('Azure ready', 'ok') : tag('to do', 'warn'), 'storage-account'),
       step('3', '#/data', 'Choose what to read', 'Pick blobs that are already in the container, and files on the on-premises share for the baseline.', S.sel.files.size || S.sel.blobs.size ? tag((S.sel.files.size + S.sel.blobs.size) + ' selected', 'ok') : tag('none selected'), 'files'),
       step('4', '#/run', 'Run tool-driven tests', 'The tool reads the chosen files: bulk retrieval, concurrent users, throughput, latency and IOPS, plus sweeps that find the best parallelism. Run them on Azure and on the on-premises target to compare.', tag(toolRuns.length + ' run(s)', toolRuns.length ? 'ok' : ''), 'run'),
-      step('5', '#/capture', appTestsTitle(), 'Your application makes the requests: tick the sub-tests (bulk upload, bulk retrieval, concurrent operations, IOPS, response time, listing, delete) and the tool captures the window from Azure\'s own records, one result per sub-test. The recorder times user actions.', tag(caps.length + ' capture(s) \u00b7 ' + recs.length + ' session(s)', caps.length || recs.length ? 'ok' : ''), 'recorder'),
+      step('5', '#/capture', appTestsTitle(), 'Your application makes the requests: tick the sub-tests (bulk upload, bulk download, bulk modify, bulk rename, bulk delete, concurrent operations, IOPS, response time, listing) and the tool captures the window from Azure\'s own records, one result per sub-test and per document operation. The recorder times user actions.', tag(caps.length + ' capture(s) \u00b7 ' + recs.length + ' session(s)', caps.length || recs.length ? 'ok' : ''), 'recorder'),
       step('6', '#/results', 'Evidence, reports, comparison', 'Attach Azure Monitor and log evidence, export HTML/PDF reports and AI analysis packs, compare with on-premises storage.', tag(withEvidence + ' with Azure evidence', withEvidence ? 'ok' : ''), 'report')));
     const path = function (iconName, title, text, steps, items) {
       return h('div', { class: 'card path' }, h('h3', { class: 'h-ico' }, ico(iconName, 20), title), h('p', { class: 'small' }, text),
@@ -1138,6 +1138,7 @@
     const trace = [
       ['Test start/end times, file count, total size, concurrent users', 'Every run: UTC windows to the millisecond, minute-aligned; files, bytes and virtual users in the test record', 'Report: Test record'],
       ['What the application did on the storage account during a test: uploads, downloads, requests per second, response times, errors', 'Activity capture: a time window (live, or entered afterwards) analysed from Azure Monitor and the StorageBlobLogs request logs, filtered to the application\'s caller IP, identity or user agent', 'Capture report'],
+      ['Document operations: upload, download or view, update (edit or modify), versions, rename, delete', 'Activity capture: every request on a document matched to its operation; an update told from a new upload by the document\'s earlier requests, a rename from a copy followed by a delete of the original', 'Capture report: Document operations'],
       ['Duration from user action to application acknowledgement or completed download', recorderTitle() + ': Start / Acknowledged / Download completed clicks per attempt; synthetic runs: per-file time to HTTP 201 or last byte', 'Recorder report: Attempts'],
       ['Time until the asynchronous buffer/job finishes writing to Azure Blob', 'Recorder container watcher: blob Creation-Time from Azure (corrected by measured clock offset) and first-seen time', 'Recorder report: Attempts'],
       ['Application errors or retries; repeat tests', 'Recorder Error/Retry events; synthetic runs log every retry as a separate request; iterations with CV', 'Report: Repeatability; Errors, retries and throttling'],
@@ -2720,6 +2721,20 @@
   // The filter as the engine takes it: both "leave out" options explicit, ticked unless unticked.
   function capFilter(F) { return Object.assign({}, F.filter, { excludeTool: F.filter.excludeTool !== false, excludeAzure: F.filter.excludeAzure !== false }); }
 
+  // An application's document operations and the tests an application team runs, against what a capture records and
+  // the sub-test that reports each (R.DOC_OPS, R.DOC_TESTS).
+  function docOpsCard() {
+    const ops = h('table', { class: 'tbl doc-ops-tbl' }, h('thead', null, h('tr', null, h('th', null, 'Application operation'), h('th', null, 'What Azure Storage records'), h('th', null, 'Reported in'))),
+      h('tbody', null, R.DOC_OPS.map(function (d) { return h('tr', null, h('td', null, h('span', { class: 'doc-op' }, ico(d.icon, 18), h('b', null, d.label))), h('td', { class: 'small' }, d.azure), h('td', { class: 'nowrap' }, R.TC_CAP[d.sub].title)); })));
+    const tests = h('table', { class: 'tbl doc-ops-tbl' }, h('thead', null, h('tr', null, h('th', null, 'Application test'), h('th', null, 'Sub-test to tick'), h('th', null, 'The report gives'))),
+      h('tbody', null, R.DOC_TESTS.map(function (x) { const t = R.TC_CAP[x[1]]; return h('tr', null, h('td', null, h('b', null, x[0])), h('td', { class: 'nowrap' }, h('span', { class: 'doc-op' }, ico(t.icon, 16), t.title)), h('td', { class: 'small muted' }, x[2])); })));
+    return h('details', { class: 'card doc-ops', open: true },
+      h('summary', null, h('h2', { class: 'h-ico' }, ico('blob', 22), 'Document operations: what a capture records'),
+        h('p', { class: 'sub' }, 'Every request the application makes on a document is matched to the operation it belongs to: an upload of a new document, a download or view, an update (edit or modify), a request on an earlier version, a rename or a delete. The report shows each operation with its count, time and failures in the section "Document operations", and gives each ticked sub-test its own result.')),
+      h('div', { class: 'grid g2 doc-ops-grid' }, h('div', { class: 'tbl-wrap' }, ops), h('div', { class: 'tbl-wrap' }, tests)),
+      h('p', { class: 'small muted mt' }, 'A download and a view are the same request to Azure Storage (Get Blob). Blob storage has no rename: applications copy the document to the new name and delete the old one, which the tool pairs up; if the application keeps names in its own database, a rename changes nothing in Azure Storage. A save counts as an update when the document was in the storage account before: Azure logged a request on it earlier (in the window or the 7 days before) or the save was conditioned on its ETag.'));
+  }
+
   function subTestPicker(F) {
     const card = h('div', { class: 'card' });
     const draw = function () {
@@ -2760,8 +2775,9 @@
     if (!Array.isArray(F.subTests)) F.subTests = R.CAP_SUBS.slice();
     const app = 'the application';
     view.appendChild(appTabs('capture'));
-    view.appendChild(pageHead('Step 5', appTestsTitle() + ': activity capture', 'Your application makes the requests: testers use it as usual (upload, retrieve, search, delete) while Azure records every request on the storage account. Tick the sub-tests the testers will do, start and stop a capture here (or enter the time window afterwards), and the tool reads Azure Monitor and the StorageBlobLogs request logs for the window: one result per sub-test, plus uploads, downloads, requests per second, concurrency, response times and errors. It sends nothing to the storage account.', null, 'monitor'));
-    const grid = h('div', { class: 'grid g-side' });
+    view.appendChild(pageHead('Step 5', appTestsTitle() + ': activity capture', 'Your application makes the requests: testers use it as usual (upload, download or view, edit, rename, delete) while Azure records every request on the storage account. Tick the sub-tests the testers will do, start and stop a capture here (or enter the time window afterwards), and the tool reads Azure Monitor and the StorageBlobLogs request logs for the window: one result per sub-test and per document operation, plus uploads, downloads, requests per second, concurrency, response times and errors. It sends nothing to the storage account.', null, 'monitor'));
+    view.appendChild(docOpsCard());
+    const grid = h('div', { class: 'grid g-side mt' });
     view.appendChild(grid);
     const left = h('div', { class: 'stack' }), right = h('div', { class: 'stack' });
     grid.appendChild(left); grid.appendChild(right);
@@ -2952,7 +2968,9 @@
   // logged for it. The tool's own calls are listed too: it reads Azure Monitor and Log Analytics, nothing else.
   const LIVE_POLL_MS = 30000;
   const LIVE_KIND = { UPLOAD: 'Upload', DOWNLOAD: 'Download', META: 'Lookup', DEL: 'Delete' };
-  const LIVE_COLOR = { CONCUR: '#5b4bb7', IOPS: '#0e7490', LAT: '#d9701f' };
+  const LIVE_COLOR = { CONCUR: '#5b4bb7', IOPS: '#0e7490', LAT: '#d9701f', MODIFY: '#7a4fd0', RENAME: '#0f8a9e' };
+  // The document operation whose rows draw the lanes of these sub-tests.
+  const LIVE_DOC = { MODIFY: 'Update', RENAME: 'Rename' };
   const TOOL_SVC = { storage: ['Azure Storage', 'storage-account'], monitor: ['Azure Monitor', 'metrics'], logs: ['Log Analytics', 'log-analytics'], arm: ['Resource Manager', 'resource-group'], clock: ['Time server', 'stopwatch'] };
   function nv(v) { const x = Number(v); return v === null || v === undefined || v === '' || isNaN(x) ? NaN : x; }
   function agoText(t) { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? s + ' s ago' : Math.floor(s / 60) + ' min ' + (s % 60) + ' s ago'; }
@@ -2971,12 +2989,17 @@
       ok: !!lg.tables, skipped: lg.skipped, error: lg.error, tableMissing: !!lg.tableMissing,
       scope: rows('scope')[0] || {}, overall: rows('overall')[0] || {}, files: rows('files')[0] || {}, seconds: rows('seconds')[0] || {},
       bins: rows('bins'), binAll: rows('binAll'), flight: rows('flight'), recent: rows('recent'), ops: rows('operations'), callers: rows('callers'), leftOut: rows('leftOut'), failed: rows('failed'),
+      docOps: rows('docOps'), docBins: rows('docBins'), hasDocOps: !!t.docOps,
       kinds: {}, blobs: {}, busy: {}, binSec: res.binSec || 60, sliceMs: res.sliceMs || 250, from: Date.parse(res.from), to: Date.parse(res.to), fetched: Date.parse(res.fetchedUtc),
       metrics: res.metrics || {}, toolCalls: res.toolCalls || {}, toolLog: res.toolLog || []
     };
     rows('kinds').forEach(function (r) { M.kinds[r.Kind] = r; });
     rows('blobs').forEach(function (r) { M.blobs[r.Kind] = nv(r.Blobs) || 0; });
     rows('busy').forEach(function (r) { M.busy[r.Kind] = r; });
+    M.doc = function (op, detail) { return M.docOps.find(function (r) { return r.Op === op && r.Detail === (detail || '*'); }) || null; };
+    // Documents downloaded or viewed, of any size, each counted once (as the report counts them).
+    const rd = M.doc('Read', 'Content (download or view)');
+    M.docsRead = M.hasDocOps ? (rd ? nv(rd.DocsOk) || 0 : 0) : M.blobs.Download || 0;
     M.requests = nv(M.overall.Requests) || 0;
     const lag = nv(M.scope.IngestMaxMs);
     M.lagMs = Math.min(15 * 60000, Math.max(60000, isNaN(lag) ? 150000 : lag + 15000));
@@ -3001,13 +3024,25 @@
     if (k === 'UPLOAD') {
       const r = M.kinds.Upload;
       if (!r) return { seen: false, count: 0, parts: [] };
-      const files = nv(M.files.Committed) || 0, rate = liveRate(M, 'Upload');
-      return { seen: true, count: files, value: plural(files, 'file') + ' saved', parts: [PL.bytes(nv(r.BytesIn)) + ' uploaded', rate > 0 ? PL.mibps(rate) : null, plural(nv(r.Requests), 'request'), fl(r)] };
+      const files = nv(M.files.Committed) || 0, rate = liveRate(M, 'Upload'), upd = nv(M.files.Updated) || 0;
+      return { seen: true, count: files, value: plural(files, 'file') + ' saved', parts: [PL.bytes(nv(r.BytesIn)) + ' uploaded', rate > 0 ? PL.mibps(rate) : null, upd ? PL.int(nv(M.files.New) || 0) + ' new, ' + PL.int(upd) + ' replacing stored ones' : null, plural(nv(r.Requests), 'request'), fl(r)] };
+    }
+    if (k === 'MODIFY') {
+      const r = M.doc('Update');
+      if (!r) return { seen: false, count: 0, parts: [] };
+      const c = M.doc('Update', 'Content replaced'), p = M.doc('Update', 'Properties or metadata'), docs = nv(r.DocsOk) || 0;
+      return { seen: true, count: docs, value: plural(docs, 'document') + ' updated', parts: [c ? plural(nv(c.Ops), 'save') : null, p ? plural(nv(p.Ops), 'property change') : null, c ? PL.ms(nv(c.Dur50)) + ' per save' : null, fl(r)] };
+    }
+    if (k === 'RENAME') {
+      const r = M.doc('Rename');
+      if (!r) return { seen: false, count: 0, parts: [] };
+      const ok = (nv(r.Ops) || 0) - (nv(r.Failed) || 0);
+      return { seen: true, count: ok, value: plural(ok, 'document') + ' renamed', parts: [PL.ms(nv(r.Dur50)) + ' per rename', fl(r)] };
     }
     if (k === 'DOWNLOAD') {
       const r = M.kinds.Download;
       if (!r) return { seen: false, count: 0, parts: [] };
-      const docs = M.blobs.Download || 0, rate = liveRate(M, 'Download');
+      const docs = M.docsRead, rate = liveRate(M, 'Download');
       return { seen: true, count: docs, value: plural(docs, 'document') + ' read', parts: [PL.bytes(nv(r.BytesOut)) + ' downloaded', rate > 0 ? PL.mibps(rate) : null, nv(r.Small) ? plural(nv(r.Small), 'small read') : null, fl(r)] };
     }
     if (k === 'META') {
@@ -3018,8 +3053,11 @@
     if (k === 'DEL') {
       const r = M.kinds.Delete;
       if (!r) return { seen: false, count: 0, parts: [] };
-      const del = M.blobs.Delete || 0;
-      return { seen: true, count: del, value: PL.int(del) + ' deleted', parts: [plural(nv(r.Requests), 'request'), PL.ms(nv(r.E2E50)) + ' typical', fl(r)] };
+      const dd = M.hasDocOps ? M.doc('Delete') : null, del = M.hasDocOps ? (dd ? nv(dd.DocsOk) || 0 : 0) : M.blobs.Delete || 0;
+      // Deletes that complete a rename or remove an earlier version are counted there, as in the report.
+      const rn = M.hasDocOps ? M.doc('Rename', 'Copied to the new name, original deleted') : null, vd = M.hasDocOps ? M.doc('Version', 'Earlier version deleted') : null;
+      const also = [rn && nv(rn.Ops) ? PL.int(nv(rn.Ops)) + ' completing a rename' : '', vd && nv(vd.Ops) ? PL.int(nv(vd.Ops)) + ' of an earlier version' : ''].filter(Boolean).join(', ');
+      return { seen: true, count: del, value: M.hasDocOps ? plural(del, 'document') + ' deleted' : PL.int(del) + ' deleted', parts: [PL.ms(nv(dd ? dd.Dur50 : r.E2E50)) + ' typical', also ? 'other deletes: ' + also : null, M.hasDocOps ? null : plural(nv(r.Requests), 'request'), fl(r)] };
     }
     if (!M.requests) return { seen: false, parts: [] };
     if (k === 'CONCUR') {
@@ -3045,6 +3083,7 @@
       return { t: t, v: data ? Math.max(bytes, 1) : nv(r.Requests), tip: R.capClock(t) + ' to ' + R.capClock(t + bin) + ': ' + PL.int(nv(r.Requests)) + ' request(s)' + (data ? ', ' + PL.bytes(bytes) : '') + (nv(r.Failed) ? ', ' + PL.int(nv(r.Failed)) + ' failed' : '') };
     });
     if (k === 'CONCUR') return M.flight.map(function (r) { const t = Date.parse(r.T); return { t: t, v: nv(r.Peak), tip: R.capClock(t) + ': up to ' + R.captureFlight(nv(r.Peak)) + ' requests at once' }; });
+    if (LIVE_DOC[k]) return M.docBins.filter(function (r) { return r.Op === LIVE_DOC[k]; }).map(function (r) { const t = Date.parse(r.T); return { t: t, v: nv(r.Ops), tip: R.capClock(t) + ' to ' + R.capClock(t + bin) + ': ' + PL.int(nv(r.Ops)) + (k === 'MODIFY' ? ' save(s) or property change(s)' : ' rename(s)') + (nv(r.Failed) ? ', ' + PL.int(nv(r.Failed)) + ' failed' : '') }; });
     if (k === 'IOPS') return M.binAll.map(function (r) { const t = Date.parse(r.T); return { t: t, v: nv(r.PeakSec) || 0, tip: R.capClock(t) + ': ' + PL.int(nv(r.Requests)) + ' requests, busiest second ' + PL.int(nv(r.PeakSec)) + ' requests' }; });
     if (k === 'LAT') return M.binAll.map(function (r) { const t = Date.parse(r.T); return { t: t, v: nv(r.E2E50), tip: R.capClock(t) + ': typical ' + PL.ms(nv(r.E2E50)) + ', p95 ' + PL.ms(nv(r.E2E95)) }; });
     return [];
@@ -3231,7 +3270,7 @@
       const failed = ok ? nv(M.overall.Failed) || 0 : 0, thr = ok ? nv(M.overall.Throttled) || 0 : 0;
       tiles.appendChild(tile('Requests from ' + (appName() || 'the application'), ok ? PL.int(M.requests) : '-', ok ? 'logged by Azure so far' : 'after the first check'));
       tiles.appendChild(tile('Uploaded', up ? PL.bytes(nv(up.BytesIn)) : ok ? '0 B' : '-', up ? PL.int(nv(M.files.Committed) || 0) + ' files saved in Azure' : 'no uploads logged'));
-      tiles.appendChild(tile('Downloaded', dn ? PL.bytes(nv(dn.BytesOut)) : ok ? '0 B' : '-', dn ? PL.int(M.blobs.Download || 0) + ' documents read' : 'no downloads logged'));
+      tiles.appendChild(tile('Downloaded', dn ? PL.bytes(nv(dn.BytesOut)) : ok ? '0 B' : '-', dn ? PL.int(M.docsRead) + ' documents read' : 'no downloads logged'));
       tiles.appendChild(tile('Failed / throttled', ok ? PL.int(failed) + ' / ' + PL.int(thr) : '-', failed || thr ? 'listed under the latest requests' : 'no errors logged', failed || thr ? 'warn' : ''));
       PL.clear(flow);
       const lastReq = ok && M.requests ? Date.parse(M.overall.Last) : NaN, active = lastReq > 0 && nowAz() - lastReq < 4 * 60000;
@@ -3961,11 +4000,13 @@
     if (kind === 'app' || kind === 'both') {
       add('capture', 'UPLOAD', [target('uploadMiBps', t.uploadMiBps), none('errorPct')]);
       add('capture', 'DOWNLOAD', [target('downloadMiBps', t.downloadMiBps), none('errorPct')]);
+      add('capture', 'MODIFY', [none('errorPct')]);
+      add('capture', 'RENAME', [none('errorPct')]);
+      add('capture', 'DEL', [none('errorPct')]);
       add('capture', 'CONCUR', [none('throttled')]);
       add('capture', 'IOPS', [target('p95Ms', t.latencyP95Ms), none('throttled')]);
       add('capture', 'LAT', [target('p95Ms', t.latencyP95Ms)]);
       add('capture', 'META', []);
-      add('capture', 'DEL', [none('errorPct')]);
     }
     if (kind === 'tool' || kind === 'both') {
       add('tool', 'BULK', [target('downloadMiBps', t.downloadMiBps), none('errorPct')]);
@@ -4076,7 +4117,7 @@
         field('PoC name', inp(base.name, function (x) { base.name = x; }, { maxlength: 120 })),
         field('Customer', inp(base.customer, function (x) { base.customer = x; }, { maxlength: 120 })),
         field('Storage account', inp(base.account, function (x) { base.account = x; }, { maxlength: 120 }), 'The account the proof of concept is about'),
-        field('Test cases', sel([['both', 'App-driven and tool-driven tests (12 cases)'], ['app', 'App-driven tests: the 7 sub-tests of an activity capture'], ['tool', 'Tool-driven tests: bulk retrieval, concurrent users, throughput, latency, IOPS'], ['none', 'None: start with an empty plan']], v.kind, function (x) { v.kind = x; }))),
+        field('Test cases', sel([['both', 'App-driven and tool-driven tests (' + (pocTemplate('both', []).length) + ' cases)'], ['app', 'App-driven tests: the ' + R.CAP_SUBS.length + ' sub-tests of an activity capture'], ['tool', 'Tool-driven tests: bulk retrieval, concurrent users, throughput, latency, IOPS'], ['none', 'None: start with an empty plan']], v.kind, function (x) { v.kind = x; }))),
       R.note(t ? 'The acceptance criteria come from the targets in Settings (' + t + '), and every case also checks what needs no target: no failed or throttled requests. Each criterion can be changed per case.'
         : 'There are no acceptance targets in Settings, so the cases start with the checks that need no target (no failed or throttled requests). Set throughput and response-time targets in Settings > Planning & targets first, or add criteria to each case later.', t ? 'info' : 'warn'),
       h('div', { class: 'poc-start-go' },
@@ -4155,7 +4196,7 @@
       h('div', { class: 'card-h' }, h('div', null, h('h2', null, 'Test cases'),
         h('p', { class: 'small muted' }, 'Link each case to the runs that prove it; when several are linked, the most recent one with a measurement decides. Tag runs with the case ID (for example TC1) on Results & reports and they are suggested first.')),
         h('div', { class: 'actions' },
-          sel([['', 'Add the cases of a template\u2026'], ['app', 'App-driven tests (7 cases)'], ['tool', 'Tool-driven tests (5 cases)']], '', async function (k) {
+          sel([['', 'Add the cases of a template\u2026'], ['app', 'App-driven tests (' + pocTemplate('app', []).length + ' cases)'], ['tool', 'Tool-driven tests (' + pocTemplate('tool', []).length + ' cases)']], '', async function (k) {
             if (!k) return;
             const add = pocTemplate(k, P.cases);
             if (P.cases.length + add.length > 60) { toast('A PoC plan holds at most 60 test cases.', 'bad'); route(); return; }
@@ -4407,8 +4448,10 @@
         ['Where does the tool have to run?', 'For an activity capture, anywhere: it only reads Azure Resource Manager, Azure Monitor and Log Analytics over HTTPS and never connects to the storage account, so the results are the same from any computer with an Azure sign-in (Monitoring Reader on the account, Log Analytics Reader on the workspace). The tool\'s own tests (step 4) do send requests, so run them from the computer whose network path matters: the application server, or an on-premises server for the comparison with today\'s storage. The recorder runs where the tester works.'],
         ['How do I see whether Azure Monitor is on, and which workspace it uses?', 'Sign in and open Azure monitoring set-up: the tool reads every diagnostic setting of the storage account and of its blob, file, queue and table services, and shows which log categories and metrics each one sends, to which Log Analytics workspace (with resource group, region, workspace ID and retention), how many blob request records arrived in the last 24 hours and whether your sign-in can read them. Platform metrics need no setting: Azure always collects them.'],
         ['Do I need the on-premises target?', 'Only to compare Azure with the storage used today. App-driven tests need neither the on-premises target nor the Azure target: they only read Azure Monitor and Log Analytics. The tool-driven tests need the Azure target; the on-premises target adds a baseline.'],
-        ['What does an app-driven test measure?', 'An activity capture records a time window in which your application uses the storage account. Tick the sub-tests the testers do in that window: ' + R.CAP_SUBS.map(function (k) { return R.TC_CAP[k].title; }).join(', ') + '. The report gives one result per ticked sub-test (for example upload throughput and time per file for Bulk upload, requests in flight and throttling for Concurrent operations), and for every capture also activity over time, errors, callers and the Azure Monitor evidence. Tick one sub-test per capture to report each test on its own, or several to cover everything the application does in one window.'],
-        ['What do I see while a capture runs?', 'Every 30 seconds the page reads what Azure has recorded so far. Each sub-test has a lane: press Start and Finish as the testers begin and end it (the lane fills and shows a timer), and the bars show the requests Azure logged for it, with its figures (files saved, documents read, deletes, requests per second, response time). Enter the planned number of files or documents to follow how many Azure has recorded. Below are the latest requests (operation, blob, size, time, result, caller), the requests that did not succeed, who made the requests and which ones are left out, Azure Monitor for the whole account, and every call the tool itself made. Requests appear about one to two minutes after they happen, because Azure publishes its request logs with a short delay; the hatched end of each lane marks that period.'],
+        ['What does an app-driven test measure?', 'An activity capture records a time window in which your application uses the storage account. Tick the sub-tests the testers do in that window: ' + R.CAP_SUBS.map(function (k) { return R.TC_CAP[k].title; }).join(', ') + '. The report gives one result per ticked sub-test (for example upload throughput and time per file for Bulk upload, documents updated and time per save for Bulk modify, requests in flight and throttling for Concurrent operations), and for every capture also the document operations, activity over time, errors, callers and the Azure Monitor evidence. Tick one sub-test per capture to report each test on its own, or several to cover everything the application does in one window.'],
+        ['Does a capture see updates, versions and renames, not only uploads and downloads?', 'Yes. Every request on a document is matched to the operation it belongs to, and the report has a section "Document operations": uploads of new documents, downloads and views, updates (new content, or new properties or metadata), requests on earlier versions or snapshots, renames and deletes, each with its count, documents, time and failures. A save counts as an update when the document was already in the storage account: Azure logged a successful request on it before (by any caller, in the window or the 7 days before), or the save was conditioned on its ETag (If-Match). Blob storage has no rename: applications copy the document to the new name and delete the old one, which the tool pairs up (with a hierarchical namespace it is one Rename request); if the application keeps document names in its own database, a rename changes nothing in Azure Storage. A download and a view are the same request (Get Blob). With blob versioning on, Azure keeps the previous content of every update as a version; the report says whether it is on.'],
+        ['How do our application tests map to the sub-tests?', R.DOC_TESTS.map(function (x) { return x[0] + ': ' + R.TC_CAP[x[1]].title + ' (' + x[2] + ')'; }).join('; ') + '. Run each test in its own capture, or several in one capture with the Start and Finish buttons of each lane, so the report marks when each ran.'],
+        ['What do I see while a capture runs?', 'Every 30 seconds the page reads what Azure has recorded so far. Each sub-test has a lane: press Start and Finish as the testers begin and end it (the lane fills and shows a timer), and the bars show the requests Azure logged for it, with its figures (files saved, documents read, updated, renamed or deleted, requests per second, response time). Enter the planned number of files or documents to follow how many Azure has recorded. Below are the latest requests (operation, blob, size, time, result, caller), the requests that did not succeed, who made the requests and which ones are left out, Azure Monitor for the whole account, and every call the tool itself made. Requests appear about one to two minutes after they happen, because Azure publishes its request logs with a short delay; the hatched end of each lane marks that period.'],
         ['Does the tool upload, download or connect to the storage account during an app-driven test?', 'No. During an activity capture the application under test makes every request; the tool sends nothing to the storage account. It reads Azure Monitor and Log Analytics (every 30 seconds while the live view is open, and about 3, 7, 13 and 21 minutes after Stop) and checks its clock once against time.windows.com. The live view lists each of these calls and counts the requests the tool sent to Azure Storage (0), and Azure\'s own logs confirm it: they show no request with the tool\'s ID in the window. Azure\'s own services also call the account now and then: the storage resource provider (user agent SRP) reads the account settings, for example when the Azure portal opens the account, and Microsoft Defender for Cloud checks it. New captures leave those requests out and show them separately, so an idle window reads as "no application activity".'],
         ['A sub-test shows no result. Was the data lost?', 'The report says why, per sub-test. "Not carried out": no request of that kind reached the account from the application in the window, and Azure Monitor, which counts every request to the account whatever the logs hold, agrees. "Left out by the filter": Azure logged such requests, but from a caller the filter does not match (the card names it). "Outside the window": the application made them shortly before Start or after Stop (the card gives the times). "Not in the logs": Azure Monitor counted requests that the request logs do not hold (check the diagnostic setting). "Not seen yet": the logs are still arriving. Waiting longer never adds requests that Azure did not receive: start the capture, run the test in the application, and press Stop only when the live view shows its requests.'],
         ['How do I compare on-premises storage with Azure?', 'Run the same test type with the same files twice: once with the target On-premises (file share), once with Azure Blob (Run a test). In Results & reports, tick the on-premises run first (it becomes the baseline), then the Azure run, and press Compare selected. The comparison report checks that the runs are like for like (same client, the same files with the same SHA-256 content), puts the throughput and request times side by side, and concludes which is faster and by how much. A capture of your application on Azure can be compared the same way.'],

@@ -170,12 +170,25 @@ namespace BlobPerfLab
         static readonly Regex CaseRx = new Regex("^[A-Z0-9]{1,8}$", RegexOptions.CultureInvariant);
         public const int CaptureRowLimit = 10000;
         public const int CaptureMaxHours = 24;
-        const string UploadOps = "\"PutBlob\", \"PutBlock\", \"PutBlockList\", \"AppendBlock\", \"PutPage\", \"PutBlockFromURL\", \"PutBlobFromURL\", \"CopyBlob\", \"CopyBlobFromURL\"";
-        const string CommitOps = "\"PutBlob\", \"PutBlockList\", \"PutBlobFromURL\", \"CopyBlob\", \"CopyBlobFromURL\"";
-        const string PartOps = "\"PutBlock\", \"PutBlockFromURL\", \"AppendBlock\", \"PutPage\"";
-        static readonly string[] ActivityTables = { "scope", "overview", "operations", "minutes", "series", "seconds", "topSeconds", "callers", "errors", "uploads", "uploadFiles", "sizes", "slowest", "containers", "connections", "metricRange", "busy", "flight", "blobCounts", "kindScope", "leftOut", "nearby", "hotBlobs" };
+        // Operation names as StorageBlobLogs records them, for the blob endpoint and (hierarchical namespace) the Data Lake endpoint.
+        const string UploadOps = "\"PutBlob\", \"PutBlock\", \"PutBlockList\", \"AppendBlock\", \"PutPage\", \"PutBlockFromURL\", \"PutBlobFromURL\", \"CopyBlob\", \"CopyBlobFromURL\", \"CreatePathFile\", \"AppendFile\", \"FlushFile\"";
+        const string CommitOps = "\"PutBlob\", \"PutBlockList\", \"PutBlobFromURL\", \"CopyBlob\", \"CopyBlobFromURL\", \"FlushFile\"";
+        const string PartOps = "\"PutBlock\", \"PutBlockFromURL\", \"AppendBlock\", \"PutPage\", \"AppendFile\"";
+        const string ReadOps = "\"GetBlob\", \"QueryBlobContents\", \"ReadFile\"";
+        const string CopyOps = "\"CopyBlob\", \"CopyBlobFromURL\", \"PutBlobFromURL\"";
+        const string DeleteOps = "\"DeleteBlob\", \"DeleteFile\"";
+        const string PropReadOps = "\"GetBlobProperties\", \"GetBlobMetadata\", \"GetBlobTags\", \"GetFileProperties\", \"GetPathStatus\"";
+        const string PropWriteOps = "\"SetBlobMetadata\", \"SetBlobProperties\", \"SetBlobTags\", \"SetFileProperties\"";
+        // Azure's own records of a copy, written next to the copy request: not requests (Azure Monitor does not count them),
+        // and the source record holds the whole source URL.
+        const string InternalOps = "\"CopyBlobSource\", \"CopyBlobDestination\"";
+        static readonly string[] ActivityTables = { "scope", "overview", "operations", "minutes", "series", "seconds", "topSeconds", "callers", "errors", "uploads", "uploadFiles", "sizes", "slowest", "containers", "connections", "metricRange", "busy", "flight", "blobCounts", "kindScope", "leftOut", "nearby", "hotBlobs", "docOps", "renames" };
         // How far before and after the window the analysis looks for the application's requests (a test run before Start or after Stop).
         const int NearbyMinutes = 60;
+        // How far back the analysis looks for an earlier trace of a document the application writes, to tell an update
+        // from a new upload; the live view looks back one day.
+        const int ExistLookbackDays = 7;
+        const int LiveExistLookbackHours = 24;
 
         ApiResponse RouteCapture(string m, string path, string body, IDictionary extras)
         {
@@ -497,7 +510,7 @@ namespace BlobPerfLab
             var sb = new StringBuilder();
             sb.Append(@"| extend Ip = iff(CallerIpAddress startswith ""["", extract(@""^\[([^\]]+)\]"", 1, CallerIpAddress), tostring(split(CallerIpAddress, "":"")[0]))").Append('\n');
             sb.Append("| extend Tool = ClientRequestId startswith \"plab-\" or UserAgentHeader has \"AzureStoragePerformanceAnalyzer\", AzureSvc = UserAgentHeader startswith \"SRP/\" or UserAgentHeader startswith \"MicrosoftDefenderForCloud\"\n");
-            sb.Append("| extend Kind = case(OperationName in (\"GetBlob\", \"QueryBlobContents\"), \"Download\", OperationName in (").Append(UploadOps).Append("), \"Upload\", Category == \"StorageDelete\", \"Delete\", Category == \"StorageWrite\", \"Change\", \"Lookup\")");
+            sb.Append("| extend Kind = case(OperationName in (").Append(ReadOps).Append("), \"Download\", OperationName in (").Append(UploadOps).Append("), \"Upload\", Category == \"StorageDelete\", \"Delete\", Category == \"StorageWrite\", \"Change\", \"Lookup\")");
             return sb.ToString();
         }
 
@@ -509,6 +522,7 @@ namespace BlobPerfLab
             sb.Append("let all = StorageBlobLogs\n");
             sb.Append("| where TimeGenerated between (t0 .. t1)\n");
             sb.Append("| where AccountName =~ \"").Append(account).Append("\"\n");
+            sb.Append("| where OperationName !in (").Append(InternalOps).Append(")\n");
             sb.Append(Classify()).Append(";\n");
             sb.Append("let base = all\n");
             sb.Append("| where ").Append(match).Append('\n');
@@ -525,6 +539,63 @@ namespace BlobPerfLab
             return 900;
         }
 
+        // ---------------- document operations ----------------
+        // The application's requests on documents (blobs), grouped into the operations an application team names: a new
+        // document (uploaded or copied), a read (download or view: the same request to Azure Storage), properties read, an
+        // update (new content for a document that was there before, or new properties or metadata), a request on an earlier
+        // version or snapshot, a delete and a rename. A write is an update when the document was there before it: the latest
+        // successful request on it before the write started (any caller, in the window or up to lookbackHours before) was not
+        // a delete, or the write was conditioned on the document's ETag (If-Match). Blocks and appends belong to the commit
+        // that follows them. A rename is a native rename (hierarchical namespace) or a copy to a new name followed by a delete
+        // of the original within 15 minutes: Azure's own CopyBlobSource record of the copy (same correlation ID) names the
+        // source, of which only the account and the decoded path are kept, never the URL. Defines dOps (one row per document
+        // operation: Op, Detail, ObjectKey, T0, T1, Requests, Bytes, OpFailed, DurMs) and dRen (the renames).
+        static string DocLets(string account, int lookbackHours)
+        {
+            string acct = "\"" + account + "\"", ver = "(Uri contains \"versionid=\" or Uri contains \"snapshot=\")";
+            var sb = new StringBuilder();
+            sb.Append("let dKey = (u: string) { strcat(\"/\", tostring(split(tostring(parse_url(u).Host), \".\")[0]), url_decode(tostring(parse_url(u).Path))) };\n");
+            sb.Append("let dk = materialize(base\n| where array_length(split(ObjectKey, \"/\")) > 3 and OperationName != \"BlobPreflightRequest\"\n");
+            sb.Append("| lookup kind=leftouter (StorageBlobLogs | where TimeGenerated between (t0 .. t1) and AccountName =~ ").Append(acct).Append(" and OperationName == \"CopyBlobSource\" and isnotempty(CorrelationId) | summarize SrcUrl = take_any(ObjectKey) by CorrelationId) on CorrelationId\n");
+            sb.Append("| extend S0 = TimeGenerated - coalesce(DurationMs, 0.0) * 1ms, Src = iff(isnotempty(SrcUrl), dKey(SrcUrl), \"\")\n");
+            sb.Append("| extend Ver = ").Append(ver).Append(" or SrcUrl contains \"versionid=\" or SrcUrl contains \"snapshot=\" or OperationName in (\"SnapshotBlob\", \"UndeleteBlob\")\n");
+            sb.Append("| project TimeGenerated, S0, OperationName, ObjectKey, Src, ConditionsUsed, Sc, Failed, Ver, DurationMs, RequestBodySize, ResponseBodySize, Ip);\n");
+            sb.Append("let dRen = materialize(union\n  (dk | where OperationName in (").Append(CopyOps).Append(") and not(Failed) and not(Ver) and isnotempty(Src) and Src != ObjectKey\n");
+            sb.Append("    | project CT = TimeGenerated, CS = S0, Dest = ObjectKey, Src\n");
+            sb.Append("    | join kind=inner (dk | where OperationName in (").Append(DeleteOps).Append(") and not(Failed) and not(Ver) | project DT = TimeGenerated, Src = ObjectKey) on Src\n");
+            sb.Append("    | where DT >= CS and DT <= CT + 15m\n    | summarize End = min(DT) by Src, Dest, CT, Start = CS\n    | extend Native = false),\n");
+            sb.Append("  (dk | where OperationName startswith \"RenamePath\" and not(Failed) | project Src = \"\", Dest = ObjectKey, CT = datetime(null), Start = S0, End = TimeGenerated, Native = true));\n");
+            sb.Append("let dW = materialize(dk\n| where not(Ver) and OperationName in (").Append(UploadOps).Append(")\n");
+            sb.Append("| extend Commit = not(Failed) and OperationName in (").Append(CommitOps).Append(")\n");
+            sb.Append("| order by ObjectKey asc, TimeGenerated asc\n| extend Sess = row_cumsum(iff(Commit, 1, 0), ObjectKey != prev(ObjectKey)) - iff(Commit, 1, 0)\n");
+            sb.Append("| summarize Start = min(S0), W = maxif(TimeGenerated, Commit), WS = maxif(S0, Commit), Last = max(TimeGenerated), Requests = count(), Parts = countif(OperationName in (").Append(PartOps).Append(")), Bytes = sum(RequestBodySize), FailedReq = countif(Failed), Commits = countif(Commit), IfMatch = countif(ConditionsUsed contains \"If-Match\") > 0, Copy = countif(Commit and OperationName in (").Append(CopyOps).Append(")) > 0, Ip = take_any(Ip) by ObjectKey, Sess);\n");
+            sb.Append("let dWk = dW | where Commits > 0 | distinct ObjectKey;\n");
+            sb.Append("let dEv = union (all | where ObjectKey in (dWk)), (StorageBlobLogs | where TimeGenerated between ((t0 - ").Append(lookbackHours).Append("h) .. t0) | where AccountName =~ ").Append(acct).Append(" | where ObjectKey in (dWk))\n");
+            sb.Append("| where toint(StatusCode) between (200 .. 399) and OperationName !in (\"PutBlock\", \"PutBlockFromURL\", \"AppendFile\", \"CreatePathFile\", \"GetBlockList\", \"BlobPreflightRequest\", ").Append(InternalOps).Append(") and not").Append(ver).Append('\n');
+            sb.Append("| project ET = TimeGenerated, ObjectKey, Del = OperationName in (").Append(DeleteOps).Append(");\n");
+            sb.Append("let dEx = dW | where Commits > 0 | project ObjectKey, W, WS | join kind=inner dEv on ObjectKey | where ET < WS | summarize arg_max(ET, Del) by ObjectKey, W | project ObjectKey, W, Existed = not(Del);\n");
+            sb.Append("let dWs = dW\n| join kind=leftouter dEx on ObjectKey, W\n| join kind=leftouter (dRen | where not(Native) | project ObjectKey = Dest, W = CT, Ren = true) on ObjectKey, W\n");
+            sb.Append("| project ObjectKey, Start, W, Last, Requests, Parts, Bytes, FailedReq, Commits, Copy, Ip, Upd = IfMatch or coalesce(Existed, false), Ren = coalesce(Ren, false);\n");
+            sb.Append("let dRd = dRen | where not(Native) | project ObjectKey = Src, TimeGenerated = End, RenDel = true;\n");
+            string cols = "ObjectKey, T0 = S0, T1 = TimeGenerated, Requests = tolong(1)";
+            sb.Append("let dOps = union\n");
+            sb.Append("  (dWs | where not(Ren) and (Commits > 0 or FailedReq > 0) | project Op = iff(Upd, \"Update\", \"Upload\"), Detail = case(Upd, \"Content replaced\", Copy, \"Copy of another document\", \"New document\"), ObjectKey, T0 = Start, T1 = Last, Requests = tolong(Requests), Bytes = tolong(Bytes), OpFailed = Commits == 0, DurMs = iff(Commits > 0, (W - Start) / 1ms, real(null))),\n");
+            sb.Append("  (dk | where not(Ver) and OperationName in (").Append(ReadOps).Append(") | project Op = \"Read\", Detail = \"Content (download or view)\", ").Append(cols).Append(", Bytes = tolong(ResponseBodySize), OpFailed = Failed, DurMs = todouble(DurationMs)),\n");
+            sb.Append("  (dk | where not(Ver) and OperationName in (").Append(PropReadOps).Append(") | project Op = \"Read\", Detail = iff(Sc == 404, \"Existence check (not found)\", \"Properties only\"), ").Append(cols).Append(", Bytes = tolong(ResponseBodySize), OpFailed = Failed and Sc != 404, DurMs = todouble(DurationMs)),\n");
+            sb.Append("  (dk | where not(Ver) and OperationName in (").Append(PropWriteOps).Append(") | project Op = \"Update\", Detail = \"Properties or metadata\", ").Append(cols).Append(", Bytes = tolong(RequestBodySize), OpFailed = Failed, DurMs = todouble(DurationMs)),\n");
+            sb.Append("  (dk | where not(Ver) and OperationName in (").Append(DeleteOps).Append(") | join kind=leftouter dRd on ObjectKey, TimeGenerated | where not(coalesce(RenDel, false)) | project Op = \"Delete\", Detail = \"Document deleted\", ").Append(cols).Append(", Bytes = tolong(0), OpFailed = Failed, DurMs = todouble(DurationMs)),\n");
+            sb.Append("  (dk | where Ver | project Op = \"Version\", Detail = case(OperationName == \"SnapshotBlob\", \"Snapshot created\", OperationName == \"UndeleteBlob\", \"Deleted document restored\", OperationName in (").Append(CopyOps).Append("), \"Earlier version restored\", OperationName in (").Append(ReadOps).Append("), \"Earlier version read\", OperationName in (").Append(PropReadOps).Append("), \"Earlier version: properties read\", OperationName in (").Append(DeleteOps).Append("), \"Earlier version deleted\", \"Other request on an earlier version\"), ").Append(cols).Append(", Bytes = tolong(RequestBodySize + ResponseBodySize), OpFailed = Failed, DurMs = todouble(DurationMs)),\n");
+            sb.Append("  (base | where OperationName == \"ListBlobs\" and Uri contains \"include=\" and (Uri contains \"versions\" or Uri contains \"snapshots\") | project Op = \"Version\", Detail = \"Versions listed\", ObjectKey, T0 = TimeGenerated - DurationMs * 1ms, T1 = TimeGenerated, Requests = tolong(1), Bytes = tolong(ResponseBodySize), OpFailed = Failed, DurMs = todouble(DurationMs)),\n");
+            sb.Append("  (dRen | project Op = \"Rename\", Detail = iff(Native, \"Renamed in place\", \"Copied to the new name, original deleted\"), ObjectKey = Dest, T0 = Start, T1 = End, Requests = tolong(iff(Native, 1, 2)), Bytes = tolong(0), OpFailed = false, DurMs = (End - Start) / 1ms),\n");
+            sb.Append("  (dk | where OperationName startswith \"RenamePath\" and Failed | project Op = \"Rename\", Detail = \"Renamed in place\", ").Append(cols).Append(", Bytes = tolong(0), OpFailed = true, DurMs = todouble(DurationMs));\n");
+            return sb.ToString();
+        }
+
+        // Per operation and detail, and per operation ("*": its documents counted once across the details). DocsOk: documents
+        // with at least one successful operation.
+        const string DocOpsAggs = "Ops = count(), Requests = sum(Requests), Docs = dcount(ObjectKey), DocsOk = dcountif(ObjectKey, not(OpFailed)), Bytes = sum(Bytes), Failed = countif(OpFailed), Dur50 = percentile(DurMs, 50), Dur95 = percentile(DurMs, 95), DurMax = max(DurMs), First = min(T0), Last = max(T1)";
+        const string DocOpsSummary = "dOps | summarize " + DocOpsAggs + " by Op, Detail | union (dOps | summarize " + DocOpsAggs + " by Op | extend Detail = \"*\") | order by Op asc, Detail asc";
+
         static int BusyStepMs(double windowSec)
         {
             return windowSec <= 7200 ? 250 : windowSec <= 43200 ? 1000 : 5000;
@@ -539,9 +610,11 @@ namespace BlobPerfLab
             // flight per slice = sum(Ov) / slice length, so a 5 ms request counts for 5 ms of a slice, not the whole slice.
             sb.Append("let bins = materialize(base\n| extend S0 = TimeGenerated - coalesce(DurationMs, 0.0) * 1ms, Doc = not(Failed) and ((Kind == \"Download\" and ResponseBodySize >= 65536) or (Kind == \"Upload\" and RequestBodySize >= 65536))\n| extend B0 = bin(S0, ").Append(stepMs).Append("ms), B1 = bin(TimeGenerated, ").Append(stepMs).Append("ms)\n");
             sb.Append("| mv-expand B = range(B0, B1, ").Append(stepMs).Append("ms) to typeof(datetime)\n| extend Ov = max_of(0.0, (min_of(TimeGenerated, B + ").Append(stepMs).Append("ms) - max_of(S0, B)) / 1ms)\n| project B, Kind, Doc, Ov);\n");
-            sb.Append("let files = base\n| where Kind == \"Upload\"\n");
-            sb.Append("| summarize Start = min(TimeGenerated - DurationMs * 1ms), End = max(TimeGenerated), Committed = maxif(TimeGenerated, OperationName in (").Append(CommitOps).Append(") and not(Failed)), Requests = count(), Parts = countif(OperationName in (").Append(PartOps).Append(")), Bytes = sum(RequestBodySize), FailedRequests = countif(Failed), Ip = take_any(Ip) by ObjectKey\n");
-            sb.Append("| extend DurMs = iff(isnull(Committed), real(null), (Committed - Start) / 1ms);\n");
+            sb.Append(DocLets(account, ExistLookbackDays * 24));
+            // One row per upload: the requests that save one version of a blob (its blocks, then the commit). A document
+            // uploaded and later saved again counts twice; the copies of renames are not uploads.
+            sb.Append("let files = dWs | where not(Ren)\n");
+            sb.Append("| project ObjectKey, Start, End = Last, Committed = W, Requests, Parts, Bytes, FailedRequests = FailedReq, Ip, Update = Upd, DurMs = iff(isnull(W), real(null), (W - Start) / 1ms);\n");
             // 0 scope: everything in the window, before the filter
             sb.Append("all | summarize All = count(), Tool = countif(Tool), Azure = countif(AzureSvc), First = min(TimeGenerated), Last = max(TimeGenerated), LastIngest = max(ingestion_time());\n");
             // 1 overview
@@ -561,7 +634,7 @@ namespace BlobPerfLab
             // 8 errors
             sb.Append("base | where Failed or MetricResponseType != \"Success\" | summarize Requests = count(), First = min(TimeGenerated), Last = max(TimeGenerated), Example = take_any(ObjectKey) by OperationName, StatusCode, StatusText, MetricResponseType | top 50 by Requests desc;\n");
             // 9 uploads per file, aggregate; 10 the files
-            sb.Append("files | summarize Files = count(), CommittedFiles = countif(isnotnull(Committed)), Bytes = sum(Bytes), BytesCommitted = sumif(Bytes, isnotnull(Committed)), MultiPart = countif(Parts > 0), Dur50 = percentile(DurMs, 50), Dur95 = percentile(DurMs, 95), Dur99 = percentile(DurMs, 99), DurMax = max(DurMs), DurAvg = avg(DurMs), FirstStart = min(Start), LastCommit = max(Committed), FailedRequests = sum(FailedRequests);\n");
+            sb.Append("files | summarize Files = count(), CommittedFiles = countif(isnotnull(Committed)), NewFiles = countif(isnotnull(Committed) and not(Update)), UpdatedFiles = countif(isnotnull(Committed) and Update), Documents = dcountif(ObjectKey, isnotnull(Committed)), Bytes = sum(Bytes), BytesCommitted = sumif(Bytes, isnotnull(Committed)), MultiPart = countif(Parts > 0), Dur50 = percentile(DurMs, 50), Dur95 = percentile(DurMs, 95), Dur99 = percentile(DurMs, 99), DurMax = max(DurMs), DurAvg = avg(DurMs), FirstStart = min(Start), LastCommit = max(Committed), FailedRequests = sum(FailedRequests);\n");
             sb.Append("files | order by Start asc | take 2000;\n");
             // 11 request sizes
             sb.Append("base | where Kind in (\"Upload\", \"Download\") and not(Failed) | extend Bytes = iff(Kind == \"Upload\", RequestBodySize, ResponseBodySize) | extend Bucket = case(Bytes < 65536, 1, Bytes < 1048576, 2, Bytes < 8388608, 3, Bytes < 67108864, 4, 5) | summarize Requests = count(), Bytes = sum(Bytes), SumMs = sum(DurationMs), E2E50 = percentile(DurationMs, 50), E2E95 = percentile(DurationMs, 95), Srv50 = percentile(ServerLatencyMs, 50) by Kind, OperationName, Bucket | order by Kind asc, OperationName asc, Bucket asc;\n");
@@ -572,7 +645,7 @@ namespace BlobPerfLab
             // 14 how the requests were made
             sb.Append("base | summarize Requests = count() by TlsVersion, AuthenticationType, Protocol, TrafficClassification | order by Requests desc;\n");
             // 15 every caller per operation over the Azure Monitor query range, to check the logs are complete
-            sb.Append("StorageBlobLogs | where TimeGenerated >= datetime(").Append(Clock.Iso(m0)).Append(") and TimeGenerated < datetime(").Append(Clock.Iso(m1)).Append(") | where AccountName =~ \"").Append(account).Append("\" | summarize Requests = count() by OperationName | order by Requests desc;\n");
+            sb.Append("StorageBlobLogs | where TimeGenerated >= datetime(").Append(Clock.Iso(m0)).Append(") and TimeGenerated < datetime(").Append(Clock.Iso(m1)).Append(") | where AccountName =~ \"").Append(account).Append("\" and OperationName !in (").Append(InternalOps).Append(") | summarize Requests = count() by OperationName | order by Requests desc;\n");
             // 16 busy time and requests in flight, per kind and in total. F = requests in flight averaged over a slice; busy time
             // counts each slice for the part of it that had a request running (at most the whole slice). UploadDoc/DownloadDoc:
             // successful transfers of 64 KiB or more (documents), so small reads mixed into a window do not dilute their rate.
@@ -590,11 +663,15 @@ namespace BlobPerfLab
             sb.Append("all | where not(").Append(match).Append(") and not(Tool) and not(AzureSvc) | summarize Requests = count(), Last = max(TimeGenerated), Kinds = make_set(Kind, 5) by Ip, AuthenticationType, UserAgent = substring(UserAgentHeader, 0, 160) | extend Kinds = strcat_array(Kinds, \", \") | top 10 by Requests desc;\n");
             // 21 requests that match the filter (not this tool, not Azure's own services) in the hour before and after the window,
             // by kind: a test that ran before Start or after Stop
-            sb.Append("StorageBlobLogs\n| where TimeGenerated between ((t0 - ").Append(NearbyMinutes).Append("m) .. (t1 + ").Append(NearbyMinutes).Append("m)) and (TimeGenerated < t0 or TimeGenerated > t1)\n| where AccountName =~ \"").Append(account).Append("\"\n").Append(Classify()).Append('\n');
+            sb.Append("StorageBlobLogs\n| where TimeGenerated between ((t0 - ").Append(NearbyMinutes).Append("m) .. (t1 + ").Append(NearbyMinutes).Append("m)) and (TimeGenerated < t0 or TimeGenerated > t1)\n| where AccountName =~ \"").Append(account).Append("\" and OperationName !in (").Append(InternalOps).Append(")\n").Append(Classify()).Append('\n');
             sb.Append("| where (").Append(match).Append(") and not(Tool) and not(AzureSvc)\n");
             sb.Append("| summarize Requests = count(), First = min(TimeGenerated), Last = max(TimeGenerated), Callers = dcount(Ip), Example = take_any(strcat(Ip, \" \", substring(UserAgentHeader, 0, 80))) by Side = iff(TimeGenerated < t0, \"Before\", \"After\"), Kind;\n");
             // 22 the busiest single blobs: their peak requests in one second, against the target for a single blob
-            sb.Append("base | where isnotempty(ObjectKey) | summarize N = count() by ObjectKey, S = bin(TimeGenerated, 1s) | summarize Peak = max(N), Requests = sum(N), Seconds = count() by ObjectKey | top 5 by Peak desc");
+            sb.Append("base | where isnotempty(ObjectKey) | summarize N = count() by ObjectKey, S = bin(TimeGenerated, 1s) | summarize Peak = max(N), Requests = sum(N), Seconds = count() by ObjectKey | top 5 by Peak desc;\n");
+            // 23 document operations: uploads of new documents, reads, updates, versions, deletes and renames
+            sb.Append(DocOpsSummary).Append(";\n");
+            // 24 the renames, oldest first
+            sb.Append("dRen | top 500 by Start asc | project Src, Dest, Start, End, DurMs = (End - Start) / 1ms, Native");
             return sb.ToString();
         }
 
@@ -800,6 +877,19 @@ namespace BlobPerfLab
                 if (kind == "Download") d["documentsRead"] = Json.Num(r, "Blobs", 0);
                 else if (kind == "Delete") d["blobsDeleted"] = Json.Num(r, "Blobs", 0);
             }
+            // Documents per operation (each counted once across the details of the operation); renames are counted per rename.
+            // Documents read: downloaded or viewed, of any size, each counted once (reads of an earlier version apart).
+            if (tables.ContainsKey("docOps")) d["documentsRead"] = 0.0;
+            foreach (var r in TableRows(tables.ContainsKey("docOps") ? tables["docOps"] : null))
+            {
+                string op = Json.Str(r, "Op", ""), detail = Json.Str(r, "Detail", "");
+                if (op == "Read" && detail == "Content (download or view)") d["documentsRead"] = Json.Num(r, "DocsOk", 0);
+                if (detail != "*") continue;
+                if (op == "Upload") d["documentsUploaded"] = Json.Num(r, "DocsOk", 0);
+                else if (op == "Update") d["documentsUpdated"] = Json.Num(r, "DocsOk", 0);
+                else if (op == "Rename") d["documentsRenamed"] = Json.Num(r, "Ops", 0) - Json.Num(r, "Failed", 0);
+                else if (op == "Delete") d["documentsDeleted"] = Json.Num(r, "DocsOk", 0);
+            }
             d["windowMs"] = Math.Round((to - from).TotalMilliseconds, 1);
             return d;
         }
@@ -818,7 +908,7 @@ namespace BlobPerfLab
             {
                 job.message = "Querying StorageBlobLogs";
                 job.progress = 0.2;
-                var res = await LaQuery(ws, token, kql, c.from.AddMinutes(-NearbyMinutes - 1), c.to.AddMinutes(NearbyMinutes + 1)).ConfigureAwait(false);
+                var res = await LaQuery(ws, token, kql, c.from.AddDays(-ExistLookbackDays).AddMinutes(-1), c.to.AddMinutes(NearbyMinutes + 1)).ConfigureAwait(false);
                 var doc = new Dictionary<string, object>();
                 doc["schema"] = "blobperflab.azureactivity/1";
                 doc["source"] = "loganalytics-rest";
@@ -992,7 +1082,7 @@ namespace BlobPerfLab
         // each request about one to a few minutes after it, as Log Analytics ingests them) and Azure Monitor transactions
         // per API for the whole account (each minute one to three minutes late). Both only read; neither touches the
         // storage account. The tool's own outbound calls since the start come with it.
-        static readonly string[] LiveTables = { "scope", "kinds", "overall", "files", "blobs", "bins", "binAll", "seconds", "busy", "flight", "recent", "operations", "callers", "leftOut", "failed" };
+        static readonly string[] LiveTables = { "scope", "kinds", "overall", "files", "blobs", "bins", "binAll", "seconds", "busy", "flight", "recent", "operations", "callers", "leftOut", "failed", "docOps", "docBins" };
 
         static int LiveBinSeconds(double windowSec)
         {
@@ -1012,14 +1102,15 @@ namespace BlobPerfLab
             sb.Append("let bins = materialize(docs\n| extend S0 = TimeGenerated - coalesce(DurationMs, 0.0) * 1ms\n| extend B0 = bin(S0, ").Append(stepMs).Append("ms), B1 = bin(TimeGenerated, ").Append(stepMs).Append("ms)\n");
             sb.Append("| mv-expand B = range(B0, B1, ").Append(stepMs).Append("ms) to typeof(datetime)\n| extend Ov = max_of(0.0, (min_of(TimeGenerated, B + ").Append(stepMs).Append("ms) - max_of(S0, B)) / 1ms)\n| project B, Kind, Doc, Ov);\n");
             sb.Append("let secs = materialize(base | summarize N = count() by S = bin(TimeGenerated, 1s));\n");
+            sb.Append(DocLets(account, LiveExistLookbackHours));
             // 0 every caller so far, and how late the records arrive
             sb.Append("all | summarize All = count(), Tool = countif(Tool), Azure = countif(AzureSvc), Last = max(TimeGenerated), LastIngest = max(ingestion_time()), IngestAvgMs = avg((ingestion_time() - TimeGenerated) / 1ms), IngestMaxMs = max((ingestion_time() - TimeGenerated) / 1ms);\n");
             // 1 per kind, with documents (successful transfers of 64 KiB or more) and small transfers
             sb.Append("docs | summarize Requests = count(), Failed = countif(Failed), Throttled = countif(Throttled), BytesIn = sum(RequestBodySize), BytesOut = sum(ResponseBodySize), Docs = countif(Doc), DocBytes = sumif(iff(Kind == \"Upload\", RequestBodySize, ResponseBodySize), Doc), Small = countif(not(Failed) and not(Doc) and Kind in (\"Upload\", \"Download\")), E2E50 = percentile(DurationMs, 50), E2E95 = percentile(DurationMs, 95), Srv50 = percentile(ServerLatencyMs, 50), First = min(TimeGenerated - DurationMs * 1ms), Last = max(TimeGenerated) by Kind;\n");
             // 2 every request
             sb.Append("base | summarize Requests = count(), Failed = countif(Failed), Throttled = countif(Throttled), Callers = dcount(Ip), BytesIn = sum(RequestBodySize), BytesOut = sum(ResponseBodySize), E2E50 = percentile(DurationMs, 50), E2E95 = percentile(DurationMs, 95), E2E99 = percentile(DurationMs, 99), Srv50 = percentile(ServerLatencyMs, 50), Srv95 = percentile(ServerLatencyMs, 95), First = min(TimeGenerated - DurationMs * 1ms), Last = max(TimeGenerated);\n");
-            // 3 blobs written, and those committed (Put Blob or Put Block List succeeded)
-            sb.Append("base | where Kind == \"Upload\" | summarize C = countif(OperationName in (").Append(CommitOps).Append(") and not(Failed)) by ObjectKey | summarize Files = count(), Committed = countif(C > 0);\n");
+            // 3 uploads (one per saved version of a blob), committed ones, and of those new documents and updates
+            sb.Append("dWs | where not(Ren) | summarize Files = count(), Committed = countif(Commits > 0), New = countif(Commits > 0 and not(Upd)), Updated = countif(Commits > 0 and Upd);\n");
             // 4 distinct documents read (64 KiB or more) and distinct blobs deleted
             sb.Append("docs | where (Kind == \"Download\" and Doc) or (Kind == \"Delete\" and not(Failed)) | summarize by Kind, ObjectKey | summarize Blobs = count() by Kind;\n");
             // 5 activity per interval and kind
@@ -1042,7 +1133,10 @@ namespace BlobPerfLab
             // 13 requests on the account the filter leaves out: this tool, Azure's own service, other callers
             sb.Append("all | where not(").Append(match).Append(") | summarize Requests = count(), Last = max(TimeGenerated), Ops = make_set(OperationName, 6) by Reason = case(Tool, \"Tool\", AzureSvc, \"Azure\", \"Other\"), Ip, UserAgent = substring(UserAgentHeader, 0, 160) | extend Ops = strcat_array(Ops, \", \") | top 8 by Requests desc;\n");
             // 14 the newest requests that did not succeed
-            sb.Append("base | where Failed or Throttled | top 10 by TimeGenerated desc | project TimeGenerated, OperationName, Kind, StatusCode, StatusText, ObjectKey, Ip, UserAgent = substring(UserAgentHeader, 0, 160)");
+            sb.Append("base | where Failed or Throttled | top 10 by TimeGenerated desc | project TimeGenerated, OperationName, Kind, StatusCode, StatusText, ObjectKey, Ip, UserAgent = substring(UserAgentHeader, 0, 160);\n");
+            // 15 document operations so far; 16 per interval, for the lanes
+            sb.Append(DocOpsSummary).Append(";\n");
+            sb.Append("dOps | summarize Ops = count(), Docs = dcount(ObjectKey), Failed = countif(OpFailed) by T = bin(T1, ").Append(binSec).Append("s), Op | order by T asc");
             return sb.ToString();
         }
 
@@ -1080,7 +1174,7 @@ namespace BlobPerfLab
                 doc["binSec"] = binSec;
                 doc["sliceMs"] = stepMs;
                 doc["workspaceId"] = ws;
-                Task<KeyValuePair<int, string>> la = laToken != null && ws != null ? LaQuery(ws, laToken, kql, from.AddMinutes(-10), to.AddMinutes(5)) : null;
+                Task<KeyValuePair<int, string>> la = laToken != null && ws != null ? LaQuery(ws, laToken, kql, from.AddHours(-LiveExistLookbackHours).AddMinutes(-10), to.AddMinutes(5)) : null;
                 Task<KeyValuePair<int, string>> mon = armToken != null && murl != null ? AzureCall(HttpMethod.Get, murl, armToken, null) : null;
                 var logs = new Dictionary<string, object>();
                 if (la == null) logs["skipped"] = laToken == null ? "signin" : "workspace";

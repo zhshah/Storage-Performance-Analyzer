@@ -22,11 +22,11 @@
   const HINT = {
     downloadMiBps: 'Tool tests: the read throughput (the best setting of a parallelism sweep). App-driven: the application\'s download throughput, for documents of 64 KiB or more when it read any.',
     uploadMiBps: 'App-driven uploads: the application\'s upload throughput, for documents of 64 KiB or more when it wrote any.',
-    p95Ms: '19 of 20 were faster. Per file for transfers and app-driven uploads; per request for latency and IOPS tests (the slowest request type) and the other app-driven sub-tests.',
+    p95Ms: '19 of 20 were faster. Per file for transfers and app-driven uploads; per save for Bulk modify, per rename for Bulk rename, per document for Bulk delete; per request for latency and IOPS tests (the slowest request type) and the other app-driven sub-tests.',
     opsPerSec: 'Tool tests: operations per second (the best setting of an IOPS sweep). App-driven: the peak requests per second the application made.',
-    errorPct: 'Failed requests as a share of every request of the test; for app-driven sub-tests, of its own kind of request.',
+    errorPct: 'Failed requests as a share of every request of the test; for app-driven sub-tests, of its own kind of request (of the saves, renames or document deletes for Bulk modify, Bulk rename and Bulk delete).',
     throttled: 'Requests Azure Storage throttled (HTTP 503 or 500).',
-    plannedPct: 'App-driven uploads, retrievals and deletes: the files or documents Azure logged, as a share of the number planned on the capture page.',
+    plannedPct: 'App-driven uploads, downloads, modifications, renames and deletes: the files or documents Azure logged, as a share of the number planned on the capture page.',
     stablePct: 'Tool tests that measured for a minute or more: the share of their 10-second slices (30 s or 60 s for long tests) at or above the case\'s throughput or operations-per-second criterion (or the target in Settings).'
   };
   const STATUS = {
@@ -78,7 +78,7 @@
     if (source === 'capture') {
       if (test === 'UPLOAD') return ['uploadMiBps'].concat(base, ['plannedPct']);
       if (test === 'DOWNLOAD') return ['downloadMiBps'].concat(base, ['plannedPct']);
-      return test === 'DEL' ? base.concat(['plannedPct']) : base;
+      return ['DEL', 'MODIFY', 'RENAME'].indexOf(test) >= 0 ? base.concat(['plannedPct']) : base;
     }
     if (['LAT', 'IOPSCALE'].indexOf(test) >= 0) return base;
     if (test === 'IOPS') return base.concat(['stablePct']);

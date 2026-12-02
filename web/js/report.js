@@ -40,6 +40,9 @@
   R.OPS = {
     PutBlob: 'Put Blob (single-shot upload)', PutBlock: 'Put Block', PutBlockList: 'Put Block List (commit)', GetBlob: 'Get Blob',
     GetBlobRange: 'Get Blob (ranged)', GetBlobProperties: 'Get Blob Properties', ListBlobs: 'List Blobs', DeleteBlob: 'Delete Blob',
+    CopyBlob: 'Copy Blob', CopyBlobFromURL: 'Copy Blob From URL', PutBlobFromURL: 'Put Blob From URL', SnapshotBlob: 'Snapshot Blob', UndeleteBlob: 'Undelete Blob',
+    SetBlobMetadata: 'Set Blob Metadata', SetBlobProperties: 'Set Blob Properties', SetBlobTags: 'Set Blob Tags', GetBlobMetadata: 'Get Blob Metadata',
+    CreatePathFile: 'Create File (Data Lake)', AppendFile: 'Append File (Data Lake)', FlushFile: 'Flush File (Data Lake commit)', ReadFile: 'Read File (Data Lake)', DeleteFile: 'Delete File (Data Lake)', RenamePathFile: 'Rename File (Data Lake)',
     FsWrite: 'File write (write-through)', FsRead: 'File read'
   };
   R.DIR = { upload: 'Upload to Azure Blob', download: 'Download from Azure Blob', write: 'Write to on-premises storage', read: 'Read from on-premises storage' };
