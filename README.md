@@ -476,7 +476,7 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
    200 ms, error rate at most 1%, time at target at least 90%), an owner and notes.
 2. Run the tests and captures, then link each run to its case (the quick links suggest runs by tag and sub-test). The
    most recent run with a measurement decides; a decision of the PoC team (passed, failed, waived, not applicable) is
-   shown as such.
+   shown as such. Runs on the on-premises baseline are comparisons, so they are not offered as evidence for a case.
 3. **Export scorecard** makes one HTML file with every linked run inside: the results per case, the evidence with the
    SHA-256 of each run, the account readiness, the record of who ran each piece of evidence, findings, and the sign-off
    table for the customer and Microsoft or the partner.

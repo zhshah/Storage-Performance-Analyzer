@@ -3720,7 +3720,8 @@
       PL.clear(bulk);
       bulk.appendChild(h('span', { class: 'small' }, n ? [h('b', null, PL.int(n) + ' selected'), hidden ? ' (' + PL.int(hidden) + ' not shown by the filters)' : ''] : 'Select runs for bulk actions'));
       if (n) bulk.appendChild(btn('Clear selection', { cls: 'sm ghost', onclick: function () { chosen.clear(); draw(); } }));
-      bulk.appendChild(btn('Compare selected', { cls: 'sm primary', disabled: cmp.length < 2 || cmp.length !== n, title: 'Compare two or more runs side by side (recorder sessions cannot be compared)', onclick: function () { location.hash = '#/results/compare:' + cmp.map(function (r) { return r.summary.runId; }).join(','); } }));
+      // The order the runs were ticked in: the first one is the baseline of the comparison.
+      bulk.appendChild(btn('Compare selected', { cls: 'sm primary', disabled: cmp.length < 2 || cmp.length !== n, title: 'Compare two or more runs side by side, the first one ticked as the baseline (recorder sessions cannot be compared)', onclick: function () { const ids = cmp.map(function (r) { return r.summary.runId; }); location.hash = '#/results/compare:' + Array.from(chosen).filter(function (id) { return ids.indexOf(id) >= 0; }).join(','); } }));
       bulk.appendChild(btn('Tag', { cls: 'sm', icon: 'tag', disabled: !n, onclick: function () { bulkTagDialog(sl.map(function (r) { return r.summary.runId; }), allTags); } }));
       bulk.appendChild(btn('Trend', { cls: 'sm', disabled: n < 2, title: 'Chart a measure of the selected runs over time', onclick: function () { trendDialog(sl); } }));
       bulk.appendChild(btn('Export CSV', { cls: 'sm', icon: 'download', title: n ? 'The selected runs' : 'Every run shown', onclick: function () { const list = n ? sl : shown; PL.download('Azure-Storage-Performance-Runs-' + new Date().toISOString().substring(0, 10) + '.csv', '\ufeff' + runsCsv(list), 'text/csv'); toast(PL.int(list.length) + ' run(s) exported to Downloads', 'ok'); } }));
@@ -4284,7 +4285,7 @@
         other.forEach(function (id) {
           const sm = summary(id), cb = h('input', { type: 'checkbox', checked: true });
           cb.addEventListener('change', function () { toggle(id, cb.checked); });
-          runsBox.appendChild(h('label', { class: 'poc-run warn' }, cb, h('span', null, h('b', null, sm ? sm.name : id), h('div', { class: 'small muted' }, sm ? 'Not a run of this test: untick it' : 'No longer in the data folder: untick it'))));
+          runsBox.appendChild(h('label', { class: 'poc-run warn' }, cb, h('span', null, h('b', null, sm ? sm.name : id), h('div', { class: 'small muted' }, sm ? 'Not evidence for this case (another test, or the on-premises baseline): untick it' : 'No longer in the data folder: untick it'))));
         });
         if (!list.length) runsBox.appendChild(h('div', { class: 'small muted poc-none' }, 'No saved run proves this test yet. ' + (c.source === 'capture' ? 'Capture the application with this sub-test ticked (step 5, App-driven tests).' : c.test === 'DOWNLOAD' ? 'Run the Download test.' : 'Run it on Run a test (step 4).')));
         (showAll ? list : list.slice(0, 12)).forEach(function (x) {
