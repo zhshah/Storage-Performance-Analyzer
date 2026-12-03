@@ -42,6 +42,7 @@
     GetBlobRange: 'Get Blob (ranged)', GetBlobProperties: 'Get Blob Properties', ListBlobs: 'List Blobs', DeleteBlob: 'Delete Blob',
     CopyBlob: 'Copy Blob', CopyBlobFromURL: 'Copy Blob From URL', PutBlobFromURL: 'Put Blob From URL', SnapshotBlob: 'Snapshot Blob', UndeleteBlob: 'Undelete Blob',
     SetBlobMetadata: 'Set Blob Metadata', SetBlobProperties: 'Set Blob Properties', SetBlobTags: 'Set Blob Tags', GetBlobMetadata: 'Get Blob Metadata',
+    GetBlobTags: 'Get Blob Tags', GetBlockList: 'Get Block List', GetContainerProperties: 'Get Container Properties', ListContainers: 'List Containers',
     CreatePathFile: 'Create File (Data Lake)', AppendFile: 'Append File (Data Lake)', FlushFile: 'Flush File (Data Lake commit)', ReadFile: 'Read File (Data Lake)', DeleteFile: 'Delete File (Data Lake)', RenamePathFile: 'Rename File (Data Lake)',
     FsWrite: 'File write (write-through)', FsRead: 'File read'
   };

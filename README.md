@@ -23,6 +23,9 @@ Read-only. Nothing to install. Nothing deployed.
 > **Read-only by design.** This tool never uploads, changes or deletes anything, in Azure or on-premises, and it deploys
 > nothing: no Azure resources, agents, extensions or services. It only **reads** the blobs and files you choose (into
 > memory, then discards them) and Azure's monitoring data. Read-only roles are enough everywhere.
+> The optional [application simulator](#try-an-app-driven-test-without-your-application) in `tools\` is separate: it
+> stands in for your application, so it writes, only when you run it and only in a test folder of its own, which it
+> deletes at the end.
 
 > [!NOTE]
 > **Not a Microsoft product.** This is a custom tool, not owned, published or supported by Microsoft. It is provided
@@ -107,6 +110,10 @@ That is the kind of answer the tool is built for: a number, the reason behind it
   it, optional planned numbers with a progress bar (for example 37 of 50 files saved), the latest requests with their
   blob, size, time and result, the failed ones, who made them, Azure Monitor for the whole account, and every call
   the tool itself made (0 to the storage account).
+- **Application activity simulator:** no application yet, or want to see a capture end to end first?
+  `tools\Start-AppActivitySimulator.ps1` stands in for a document application on the account the tool captures, runs
+  all nine sub-tests, marks each one in the live capture and prints what the capture should report (see
+  [Try an app-driven test without your application](#try-an-app-driven-test-without-your-application)).
 - **Application recorder:** time the real application while testers press a key at each moment, and see when each
   file appears in Azure.
 - **Live dashboard:** throughput, requests in flight, CPU and network adapter counters, sampled every 250 ms.
@@ -359,6 +366,12 @@ The engine itself refuses anything that could change data, not only the user int
 diagnostic settings or logging changes. Commands that would change Azure, such as the diagnostic setting for request
 logs, are only **shown as text** for your Azure team.
 
+**The application simulator is separate from the tool.** `tools\Start-AppActivitySimulator.ps1` plays the part of
+your application during an app-driven test, so it uploads, changes, renames and deletes test documents: only in a
+folder of its own (`appsim/<date>-<time>-<id>/`) in the container you name, and it deletes that folder at the end. The
+tool never runs it; you start it yourself, it asks before it writes, and it needs a write role that the tool never
+needs (see [Try an app-driven test without your application](#try-an-app-driven-test-without-your-application)).
+
 **Nothing is installed**, with one optional exception: if neither Azure CLI nor the Az.Accounts PowerShell module is
 present, the tool installs Az.Accounts for **your user only** (no administrator rights), after you accept the start-up
 notice that says so. If PowerShell needs them for that, the NuGet provider is added for your user and the PowerShell
@@ -373,10 +386,11 @@ tool's own window only, and nothing is saved.
 | Read Azure Monitor metrics | **Monitoring Reader** (or Reader) | The storage account |
 | Read the request logs (`StorageBlobLogs`) | **Log Analytics Reader** | The Log Analytics workspace |
 | Run the on-premises baseline | Read access to the folder or share | The folder |
+| Run the optional application simulator | **Storage Blob Data Contributor** (or, with `-Auth Key`, the listKeys permission) and **Reader** | The test container and the storage account |
 
-No Contributor, Owner or write role is needed anywhere. An access key works, but by Azure's design a key grants full
-access to the account, so prefer Microsoft Entra ID or a short-lived, read-only SAS. Keys and SAS tokens stay in memory
-and are never written to disk.
+The tool needs no Contributor, Owner or write role anywhere; only the optional simulator writes. An access key works,
+but by Azure's design a key grants full access to the account, so prefer Microsoft Entra ID or a short-lived,
+read-only SAS. Keys and SAS tokens stay in memory and are never written to disk.
 
 ## Quick start
 
@@ -498,6 +512,65 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
    SHA-256 of each run, the account readiness, the record of who ran each piece of evidence, findings, and the sign-off
    table for the customer and Microsoft or the partner.
 
+### Try an app-driven test without your application
+
+`tools\Start-AppActivitySimulator.ps1` stands in for a document management application, so you can run an app-driven
+test before the real application is ready, rehearse a PoC, or learn how to read a capture. It works on the storage
+account the tool captures: the subscription, resource group, account and container saved in the tool's settings, or
+those you give with `-SubscriptionId`, `-ResourceGroup`, `-StorageAccount` and `-Container`. It looks the account up
+in Azure Resource Manager first, so a wrong subscription, resource group or name stops it before anything is written.
+
+> [!WARNING]
+> **The simulator writes to the storage account**, because it plays the part of your application. It works only in a
+> folder of its own in the container (`appsim/<date>-<time>-<id>/`), never touches any other blob, asks before it
+> starts, and deletes everything it created at the end, also when you stop it with Ctrl+C.
+
+1. Start the tool, open **App-driven tests**, tick the sub-tests (all nine, or the ones you want to practise) and
+   press **Start capture**. To count only the simulator, filter the capture on the user agent `DocAppSimulator`.
+2. In another PowerShell window, in the tool's folder, run:
+
+   ```powershell
+   .\tools\Start-AppActivitySimulator.ps1
+   ```
+
+   It shows the account, the test folder and the data it will move, and asks before it writes. It finds the tool on
+   this computer, sets the planned number of each document sub-test in the capture and marks the start and finish of
+   every sub-test, as the **Start** and **Finish** buttons of the live view do. If the capture isn't running yet, it
+   waits for it.
+3. Watch the lanes of the live view fill in, about one to two minutes behind. At the end the simulator prints what it
+   did and what the capture should report, request for request.
+4. Press **Stop and analyse**. The report fills in about 3, 7, 13 and 21 minutes later, as Azure publishes the logs.
+
+| Sub-test | What the simulator does |
+| --- | --- |
+| Bulk upload | Uploads the documents (Put Blob, 4 at a time) and two 9 MiB drawings in 4 MiB blocks (Put Block, Put Block List) |
+| Bulk download | Downloads half the documents, views a quarter of them (their first 64 KiB) and downloads a drawing |
+| Listing, search and properties | Browses the folders, searches by name and reads properties and metadata |
+| Bulk modify | Opens, edits and saves; saves without reading; saves on the ETag (`If-Match`); changes properties; saves a drawing again in blocks; creates, reads and deletes two snapshots |
+| Bulk rename | Copy Blob to the new name, waits for the copy, then Delete Blob of the original |
+| Concurrent operations | Three users at once: one uploads and opens a 16 MiB drawing, two upload and open documents, up to 12 requests in flight |
+| Many small operations (IOPS) | A burst of at least 200 small requests, 16 at a time: properties, previews (4 KiB), metadata and listings |
+| Response time (latency) | 36 requests one at a time: properties, small reads and listings |
+| Bulk delete | Deletes every document it created |
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `-SubscriptionId`, `-ResourceGroup`, `-StorageAccount`, `-Container` | the tool's settings | The account (and an existing container) to work on |
+| `-SubTests` | `All` | Some of `Upload`, `Download`, `Listing`, `Modify`, `Rename`, `Concurrent`, `Iops`, `Latency`, `Delete`; the documents the others need are then uploaded before the capture |
+| `-Documents` | `20` | Test documents (10 to 500); the other figures follow from it |
+| `-Parallel` | `4` | Documents transferred at the same time in the bulk sub-tests |
+| `-Auth` | `Entra` | `Entra`: your Azure sign-in, with **Storage Blob Data Contributor**. `Key`: the account key, read with your sign-in and used as a 3-hour container SAS in memory |
+| `-PauseSeconds` | `8` | The pause between two sub-tests, so each one is a separate block in the capture |
+| `-UserAgent` | `DocAppSimulator/1.0 (...)` | How Azure's logs name the simulated application |
+| `-KeepFiles` | off | Keep the test documents (no Bulk delete, no clean-up) |
+| `-Force` | off | Start without asking and without waiting for a capture |
+
+It signs in with Azure CLI (`az login`) or Az PowerShell (`Connect-AzAccount`) and needs **Reader** on the account
+for the lookup. Its set-up and clean-up use the user agent `AppSimulatorHousekeeping`, so a capture filtered on the
+simulator leaves them out. Tested end to end: with 20 documents it sent 407 requests, and the capture of the same
+window counted 407 requests, 40 files saved (29 new, 11 replacing stored ones), 23 documents read, 14 updated,
+6 renamed and 29 deleted, every planned number at 100%.
+
 ### Where to run it
 
 - **On-premises:** a user PC, file server or application server at each site that will use Azure Storage.
@@ -560,6 +633,7 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
 ```text
 Start-StoragePerformanceAnalyzer.cmd   double-click launcher (execution policy Bypass for that process only)
 Start-StoragePerformanceAnalyzer.ps1   host: start-up checks, local web server, unattended runs, Windows pickers, Azure sign-in, environment evidence
+tools/Start-AppActivitySimulator.ps1   optional: stands in for an application during an app-driven test (writes test documents in a folder of its own)
 src/engine/*.cs                        measurement engine (C#, compiled at start-up): REST client, runner, probe, recorder, activity capture, API,
                                        saved plans and verdicts, PoC plan, activity log, AI pack
 web/                                   the local web app: pages, charts, report renderer, readiness and PoC scorecard, AI pack builder, command generator
@@ -624,7 +698,14 @@ No. The tool runs as your user, listens on localhost and writes only to its data
 **Does it upload test data?**
 No, never. Its own tests read blobs that are already in the container. To measure uploads, let your application
 upload as it normally does and capture its activity; the documents it uploads can then serve as test data for the
-read tests.
+read tests. The optional application simulator in `tools\` does upload, when you run it, into a test folder of its own
+that it deletes at the end.
+
+**Can I try an app-driven test without the application?**
+Yes. Start a capture, then run `.\tools\Start-AppActivitySimulator.ps1` in another PowerShell window: it stands in for
+a document application on the account the tool captures, runs the nine sub-tests, marks each one in the live capture
+with its planned number, and prints what the capture should report. See
+[Try an app-driven test without your application](#try-an-app-driven-test-without-your-application).
 
 **Where must it run for an activity capture?**
 Anywhere with an Azure sign-in that can read the account's metrics and the workspace. A capture never connects to the
