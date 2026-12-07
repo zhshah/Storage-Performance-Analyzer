@@ -6,15 +6,15 @@
 
 **Measure it. Prove it. Move it.**
 
-Real performance tests between your site and Azure Blob Storage, and of your own application's activity, proved with
-Azure's own records.<br>
+Real performance tests between your site and Azure Blob Storage, of the on-premises storage you use today, and of your
+own application's activity, proved with Azure's own records and Windows' own counters.<br>
 Read-only. Nothing to install. Nothing deployed.
 
 ![Azure access: read-only](https://img.shields.io/badge/Azure%20access-read--only-2ea44f)
 ![Deploys: nothing](https://img.shields.io/badge/deploys-nothing-2ea44f)
 ![PowerShell 5.1 and 7+](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
-![Version 1.6.0](https://img.shields.io/badge/version-1.6.0-6f42c1)
+![Version 1.7.0](https://img.shields.io/badge/version-1.7.0-6f42c1)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -36,6 +36,7 @@ Read-only. Nothing to install. Nothing deployed.
 - [Why this tool](#why-this-tool)
 - [What it does](#what-it-does)
 - [Tests it performs](#tests-it-performs)
+- [On-premises storage](#on-premises-storage)
 - [How it proves the numbers](#how-it-proves-the-numbers)
 - [Read-only and nothing deployed](#read-only-and-nothing-deployed)
 - [Quick start](#quick-start)
@@ -95,13 +96,18 @@ That is the kind of answer the tool is built for: a number, the reason behind it
 
 - **Download test:** browse a container folder by folder, tick blobs, and watch the speed per file and in total.
 - **Eight test types**, from bulk retrieval to latency, IOPS and parallelism sweeps (see [Tests it performs](#tests-it-performs)).
-- **On-premises baseline:** the same read tests against a local folder or UNC share, for a like-for-like comparison.
-- **App-driven tests (activity capture):** testers use your own application as usual, and the tool reads what Azure
-  recorded for that time window. Tick the sub-tests the testers do (bulk upload, bulk download, bulk modify, bulk
-  rename, bulk delete, concurrent operations, many small operations, response time, listing and search): the report
-  gives one result per sub-test, plus uploads and downloads, time per file, requests per second, requests in flight,
-  response times and errors, filtered to the application's servers. It sends nothing to the storage account, so it
-  runs on any computer with an Azure sign-in.
+- **On-premises storage, measured like Azure:** a local disk, an SMB share or NAS (`\\server\share`) or an NFS mount
+  runs the same read tests, reading from the storage rather than the Windows file cache, while the tool records the
+  storage's Windows performance counters every second: latency per I/O, queue length, IOPS, throughput and busy time,
+  as Performance Monitor shows them. Test it on its own, Azure on its own, or both: **Both: compare** runs the same test
+  on each and compares them (see [On-premises storage](#on-premises-storage)).
+- **App-driven tests (activity capture):** testers use your own application as usual, and the tool records what the
+  storage saw in that window: on Azure from Azure's own records, on on-premises storage from the Windows counters and
+  the file events of the folder, or both on one clock. Tick the sub-tests the testers do (bulk upload, bulk download,
+  bulk modify, bulk rename, bulk delete, concurrent operations, many small operations, response time, listing and
+  search): the report gives one result per sub-test, plus uploads and downloads, time per file, requests per second,
+  requests in flight, response times and errors, filtered to the application's servers. It sends nothing to the
+  storage, so an Azure capture runs on any computer with an Azure sign-in.
 - **Document operations:** every upload, download or view, update (edit or modify), version, rename and delete the
   application performs is recognised in Azure's request logs and counted per document, with its time and result (see
   [Document operations](#document-operations-what-a-capture-records)).
@@ -111,9 +117,9 @@ That is the kind of answer the tool is built for: a number, the reason behind it
   blob, size, time and result, the failed ones, who made them, Azure Monitor for the whole account, and every call
   the tool itself made (0 to the storage account).
 - **Application activity simulator:** no application yet, or want to see a capture end to end first?
-  `tools\Start-AppActivitySimulator.ps1` stands in for a document application on the account the tool captures, runs
-  all nine sub-tests, marks each one in the live capture and prints what the capture should report (see
-  [Try an app-driven test without your application](#try-an-app-driven-test-without-your-application)).
+  `tools\Start-AppActivitySimulator.ps1` stands in for a document application on the account or the on-premises folder
+  the tool captures, runs all nine sub-tests, marks each one in the live capture and prints what the capture should
+  report (see [Try an app-driven test without your application](#try-an-app-driven-test-without-your-application)).
 - **Application recorder:** time the real application while testers press a key at each moment, and see when each
   file appears in Azure.
 - **Live dashboard:** throughput, requests in flight, CPU and network adapter counters, sampled every 250 ms.
@@ -195,7 +201,8 @@ and iterations can start on a UTC minute boundary, so they are easy to find in 1
 | **Application recorder** | How long do users wait in the real application, and when does its background write reach Azure? | Time to acknowledgement, to completed download and to the blob appearing in Azure (the tool only lists the container) |
 | **Comparison** | Is Azure faster or slower than the storage used today? | A side-by-side report with like-for-like checks, the first run as the baseline |
 
-The standard tests also run against an on-premises folder or share, for the baseline.
+Every test also runs on on-premises storage (a local disk, an SMB share or NAS, an NFS mount), with the storage's
+Windows counters recorded alongside: see [On-premises storage](#on-premises-storage).
 
 **App-driven tests.** Your application makes the requests and the tool captures the window. Tick one or more
 sub-tests per capture; the report gives each its own result, next to the overall picture:
@@ -292,6 +299,71 @@ report recognises the shape of the curve:
 
 </details>
 
+## On-premises storage
+
+The storage the application uses today is tested the same way as Azure: on its own, next to Azure to compare, or both
+in one go. It works with a **local disk** or volume (mount points too), a **mapped drive**, an **SMB share or NAS**
+(`\\server\share`) and an **NFS mount** (Windows Client for NFS). Run the tool **on the application server**: the
+counters then show the storage as the application's own server experiences it, as Performance Monitor would.
+
+| Storage | Tool-driven tests (step 4) | App-driven tests (step 5) |
+| --- | --- | --- |
+| **Azure Blob** | The tool reads blobs; Azure Monitor and the request logs prove each request | The application works; the tool captures Azure's metrics and request logs for the window |
+| **On-premises** | The tool reads the files, from the storage rather than the Windows file cache, and records the storage's Windows counters | The application works; the tool records the storage's counters every second and the files created, changed, renamed and deleted |
+| **Both** | **Both: compare** runs the test on-premises first, then on Azure, tags the two runs together and offers the comparison | One capture on one clock: Azure and on-premises side by side, for a hybrid application or the same sub-tests on each |
+
+**What Windows measures**, through the API behind Performance Monitor (PDH), every second of a test or capture:
+
+| For | Counters |
+| --- | --- |
+| A local disk or volume | **LogicalDisk**: reads and writes per second, read and write bytes per second, `Avg. Disk sec/Read` and `Avg. Disk sec/Write` (latency per I/O), current and average queue length, `% Idle Time` (busy time), split I/O, free space. **PhysicalDisk** behind the volume: transfers, bytes, latency, queue length, idle time |
+| An SMB share, NAS or mapped drive | **SMB Client Shares** for that share: read and write requests and bytes per second, `Avg. sec/Read`, `Avg. sec/Write` and `Avg. sec/Data Request`, current and average data queue length, metadata requests per second (opens, listings, properties), credit stalls |
+| Network storage (SMB, NFS) | **Network Interface** on the route to the server (bytes received and sent, output queue, link speed) and **TCP** segments sent and retransmitted |
+| Every target | **Cache** (copy reads and hit rate), **Processor** time and available **Memory** of this computer |
+
+The **Storage targets** page shows the counters available for the folder and what the storage is: the volume, file
+system, disk, bus and media type (SSD or HDD) and any Storage Spaces layout; or the server, share, SMB client settings,
+multichannel, and the dialect, signing and encryption of the connection (these three need an elevated PowerShell); the
+NFS client settings; the network adapter and the TCP round trip to the server.
+
+**How the report reads them.** Latency per I/O is averaged over the I/Os, so idle seconds don't dilute it, and rated
+with Microsoft's guidance for Windows storage: up to 5 ms Excellent, 10 ms Good, 20 ms Fair, above that Poor. The
+average queue length is rated at 1, 2 and 4 I/Os and the busy time at 50%, 75% and 90%. The report then names what set
+the pace, checked in this order: the Windows file cache (reads that never reached the storage), this computer's CPU,
+the network adapter (80% of the link or more), TCP retransmissions (1% or more), SMB credit stalls, the storage itself
+(latency rising with the queue), slow single I/Os, a saturated volume, or headroom left.
+
+**Reads come from the storage.** On-premises reads bypass the Windows file cache (unbuffered I/O), so a repeated test
+still measures the storage. A cache in the file server or array can still answer, and the report compares the bytes
+the tool read with the bytes the counters saw. Set **Windows file cache** to **Use** on the Run page to measure warm
+reads, as an application reading the same files again would.
+
+**App-driven tests on-premises.** On the App-driven tests page, choose **On-premises storage** (or **Both**), enter the
+folder the application works in, tick the sub-tests and start the capture. The live view shows the counters second by
+second, the latest file events and a lane per sub-test; after **Stop and save** the report opens straight away, because
+Windows counters need no waiting. Each sub-test gets the figures of its Start-Finish period:
+
+| Sub-test | Its result on on-premises storage |
+| --- | --- |
+| Bulk upload | New files in the folder and the bytes written, with the latency of each write |
+| Bulk download | Bytes read from the storage, reads per second and the latency of each read |
+| Bulk modify | Files changed (new content: a save through a temporary file, as Office does, counts once; attribute changes alone don't count) and the bytes written |
+| Bulk rename | Files renamed; on a share, the SMB metadata requests |
+| Bulk delete | Files deleted |
+| Concurrent operations | The peak queue length (I/Os waiting at once) and the latency under that load |
+| Many small operations (IOPS) | I/Os per second: peak, average and while busy |
+| Response time (latency) | Latency per I/O, reads and writes, typical and peak |
+| Listing, search and properties | On a share, the SMB metadata requests per second |
+
+File events come from Windows change notifications of the folder and its sub-folders: the tool opens no file for them.
+Folders, temporary files (`~$x`, `x.tmp`, `.~lock.x`, `x.swp`) and a file's own repeated notifications for one save are
+left out, so the counts match what the application did. Windows keeps no history of its counters, so an on-premises
+capture is always live (no time-window mode).
+
+**Take the counters with you.** Every on-premises report downloads `perfmon-counters.csv`, a Performance Monitor log
+(PDH-CSV 4.0, UTC) that opens in Performance Monitor (*View log data*), `relog` and Excel, and `file-events.csv`. The AI
+analysis pack includes both, and its context document has the on-premises analysis.
+
 ## How it proves the numbers
 
 ```mermaid
@@ -359,7 +431,7 @@ The engine itself refuses anything that could change data, not only the user int
 | --- | --- | --- |
 | **Azure Storage** | `GET` and `HEAD`: Get Blob (ranged too), Get Blob Properties, List Blobs, Get Blob Service Properties | Every other method: Put Blob, Put Block, Delete Blob, Set Blob Service Properties and so on |
 | **Azure Resource Manager, Azure Monitor, Log Analytics** | `GET`, plus the read-only Resource Graph query and Log Analytics query (`POST` by design of those APIs) | Every other call: creating, changing or deleting diagnostic settings, workspaces, roles and so on |
-| **On-premises storage** | Reading files and folder listings | Any write, rename or delete |
+| **On-premises storage** | Reading files and folder listings; the Windows performance counters and change notifications of the folder | Any write, rename or delete |
 | **This computer** | Its own runs, reports and settings, in its data folder | Downloads stay in memory and are never saved |
 
 **Nothing is deployed.** The tool creates no Azure resources, agents, extensions, services, role assignments,
@@ -385,8 +457,8 @@ tool's own window only, and nothing is saved.
 | Read the test blobs | **Storage Blob Data Reader** with Microsoft Entra ID (recommended), or a SAS with read and list (`sp=rl`), or an access key | The test container |
 | Read Azure Monitor metrics | **Monitoring Reader** (or Reader) | The storage account |
 | Read the request logs (`StorageBlobLogs`) | **Log Analytics Reader** | The Log Analytics workspace |
-| Run the on-premises baseline | Read access to the folder or share | The folder |
-| Run the optional application simulator | **Storage Blob Data Contributor** (or, with `-Auth Key`, the listKeys permission) and **Reader** | The test container and the storage account |
+| Test on-premises storage | Read access to the folder or share; the performance counters need no extra rights (a standard user reads them), and only the SMB connection's dialect, signing and encryption need an elevated PowerShell | The folder |
+| Run the optional application simulator | **Storage Blob Data Contributor** (or, with `-Auth Key`, the listKeys permission) and **Reader**; on-premises, write access to the folder | The test container and the storage account, or the folder |
 
 The tool needs no Contributor, Owner or write role anywhere; only the optional simulator writes. An access key works,
 but by Azure's design a key grants full access to the account, so prefer Microsoft Entra ID or a short-lived,
@@ -434,10 +506,10 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
 | Step | Page | What you do |
 | --- | --- | --- |
 | 1 | **Azure monitoring set-up** | Optional: check, read-only, that Azure metrics and request logs can be read |
-| 2 | **Storage targets** | Connect the Azure container (Microsoft Entra ID, SAS or key) and, for the baseline, a folder or share; the tool tests DNS, TLS, the clock and read access |
-| 3 | **Test files** | Pick blobs already in the container, and the same files on the share |
-| 4 | **Run a test** | Choose a test or a saved plan, run it once or as a series, watch it live |
-| 5 | **App-driven tests** | Optional: your application makes the requests; capture what it does on the storage account, or time it with the recorder |
+| 2 | **Storage targets** | Connect the Azure container (Microsoft Entra ID, SAS or key) and/or the on-premises folder or share; the tool tests DNS, TLS, the clock and read access, and for on-premises storage what it is and which Windows counters it has |
+| 3 | **Test files** | Pick blobs already in the container, and/or files on the on-premises storage |
+| 4 | **Run a test** | Choose a test or a saved plan, on Azure, on-premises or both, run it once or as a series, watch it live |
+| 5 | **App-driven tests** | Optional: your application makes the requests; capture what it does on the storage account, on the on-premises storage or both, or time it with the recorder |
 | 6 | **Results and reports** | Read the verdict, attach Azure evidence, tag and filter runs, export HTML, PDF, CSV or the AI analysis pack, compare runs and test whether a difference is real, present a report full screen |
 | 7 | **PoC scorecard** | Optional: list the acceptance test cases, link the runs that prove them, export the scorecard for the sign-off |
 
@@ -447,14 +519,16 @@ with **Ctrl+C** in the console or **Settings > Stop server**.
 
 Which steps you need depends on who makes the requests:
 
-- **App-driven tests** (your application uploads and reads, the tool captures the window): steps 1, 5 and 6. No storage
-  key, no test files and no on-premises target.
-- **Tool-driven tests** (the tool reads blobs that are already in the container): steps 1 to 4, then 6.
-- **Comparison with today's storage**: run the same test type with the same files on the on-premises target and on
-  Azure (step 4), then tick both runs in step 6 (the on-premises run first, as the baseline) and press **Compare
-  selected**. The report checks that the runs are like for like (same computer, same settings, and the same files: it
-  compares the SHA-256 of the bytes each side read), puts the results side by side, tests whether the difference is
-  larger than normal variation, and concludes which storage is faster. The on-premises target is only needed for this.
+- **App-driven tests** (your application uploads and reads, the tool captures the window): steps 1, 5 and 6 for Azure
+  (no storage key, no test files); for on-premises storage, steps 5 and 6 on the application server.
+- **Tool-driven tests** (the tool reads blobs or files that are already there): steps 1 to 4, then 6.
+- **On-premises storage on its own**: steps 2 to 4 and 6 with only the on-premises target, or step 5 for an app-driven
+  test; no Azure sign-in is needed.
+- **Comparison with today's storage**: on the Run page choose **Both: compare** (or run the same test type with the
+  same files on the on-premises target and on Azure, then tick both runs in step 6, the on-premises run first, as the
+  baseline, and press **Compare selected**). The report checks that the runs are like for like (same computer, same
+  settings, and the same files: it compares the SHA-256 of the bytes each side read), puts the results side by side,
+  tests whether the difference is larger than normal variation, and concludes which storage is faster.
 
 Each step gets a green check mark in the menu when it is done.
 
@@ -519,27 +593,35 @@ test before the real application is ready, rehearse a PoC, or learn how to read 
 account the tool captures: the subscription, resource group, account and container saved in the tool's settings, or
 those you give with `-SubscriptionId`, `-ResourceGroup`, `-StorageAccount` and `-Container`. It looks the account up
 in Azure Resource Manager first, so a wrong subscription, resource group or name stops it before anything is written.
+With `-Target OnPrem` it works on an on-premises folder instead (`-Path`: a local folder, a mapped drive, an SMB share
+or NAS, or an NFS mount; by default the folder of the tool's last on-premises capture), and with `-Target Both` on the
+account and the folder at the same time, like a hybrid application.
 
 > [!WARNING]
-> **The simulator writes to the storage account**, because it plays the part of your application. It works only in a
-> folder of its own in the container (`appsim/<date>-<time>-<id>/`), never touches any other blob, asks before it
-> starts, and deletes everything it created at the end, also when you stop it with Ctrl+C.
+> **The simulator writes to the storage**, because it plays the part of your application. It works only in a folder
+> of its own (`appsim/<date>-<time>-<id>/` in the container, `appsim-<date>-<time>-<id>` in the on-premises folder),
+> never touches anything else, asks before it starts, and deletes everything it created at the end, also when you stop
+> it with Ctrl+C.
 
 1. Start the tool, open **App-driven tests**, tick the sub-tests (all nine, or the ones you want to practise) and
-   press **Start capture**. To count only the simulator, filter the capture on the user agent `DocAppSimulator`.
+   press **Start capture**. To count only the simulator on Azure, filter the capture on the user agent
+   `DocAppSimulator`. On-premises, choose **On-premises storage** and the folder the simulator will work in (or a
+   folder above it).
 2. In another PowerShell window, in the tool's folder, run:
 
    ```powershell
-   .\tools\Start-AppActivitySimulator.ps1
+   .\tools\Start-AppActivitySimulator.ps1                                          # the storage account
+   .\tools\Start-AppActivitySimulator.ps1 -Target OnPrem -Path \\fileserver\docs\perftest   # an on-premises folder
    ```
 
-   It shows the account, the test folder and the data it will move, and asks before it writes. It finds the tool on
-   this computer, sets the planned number of each document sub-test in the capture and marks the start and finish of
-   every sub-test, as the **Start** and **Finish** buttons of the live view do. If the capture isn't running yet, it
-   waits for it.
-3. Watch the lanes of the live view fill in, about one to two minutes behind. At the end the simulator prints what it
-   did and what the capture should report, request for request.
-4. Press **Stop and analyse**. The report fills in about 3, 7, 13 and 21 minutes later, as Azure publishes the logs.
+   It shows the account or folder, the test folder and the data it will move, and asks before it writes. It finds the
+   tool on this computer, sets the planned number of each document sub-test in the capture and marks the start and
+   finish of every sub-test, as the **Start** and **Finish** buttons of the live view do. If the capture isn't running
+   yet, it waits for it.
+3. Watch the lanes of the live view fill in: on Azure about one to two minutes behind, on-premises second by second.
+   At the end the simulator prints what it did and what the capture should report, sub-test by sub-test.
+4. Press **Stop and analyse** (Azure: the report fills in about 3, 7, 13 and 21 minutes later, as Azure publishes the
+   logs) or **Stop and save** (on-premises: the report is complete at once).
 
 | Sub-test | What the simulator does |
 | --- | --- |
@@ -553,8 +635,15 @@ in Azure Resource Manager first, so a wrong subscription, resource group or name
 | Response time (latency) | 36 requests one at a time: properties, small reads and listings |
 | Bulk delete | Deletes every document it created |
 
+On-premises the same sub-tests are file operations: files written and flushed (4 at a time), read (the first 64 KiB for
+a view) from the storage rather than the Windows file cache, listed and searched, opened and saved through a temporary
+file as Office does, overwritten, their attributes changed, renamed in their folder and deleted.
+
 | Parameter | Default | Purpose |
 | --- | --- | --- |
+| `-Target` | `Azure` | `Azure`, `OnPrem` or `Both`. Without it: `OnPrem` when only `-Path` is given, else what the tool's last capture recorded, else `Azure` |
+| `-Path` | the tool's last on-premises capture | The on-premises folder; the simulator works in `appsim-<id>` inside it |
+| `-ReadCache` | `Bypass` | On-premises reads: `Bypass` reads unbuffered, so the storage counters see every read; `Use` reads through the Windows file cache |
 | `-SubscriptionId`, `-ResourceGroup`, `-StorageAccount`, `-Container` | the tool's settings | The account (and an existing container) to work on |
 | `-SubTests` | `All` | Some of `Upload`, `Download`, `Listing`, `Modify`, `Rename`, `Concurrent`, `Iops`, `Latency`, `Delete`; the documents the others need are then uploaded before the capture |
 | `-Documents` | `20` | Test documents (10 to 500); the other figures follow from it |
@@ -566,14 +655,19 @@ in Azure Resource Manager first, so a wrong subscription, resource group or name
 | `-Force` | off | Start without asking and without waiting for a capture |
 
 It signs in with Azure CLI (`az login`) or Az PowerShell (`Connect-AzAccount`) and needs **Reader** on the account
-for the lookup. Its set-up and clean-up use the user agent `AppSimulatorHousekeeping`, so a capture filtered on the
-simulator leaves them out. Tested end to end: with 20 documents it sent 407 requests, and the capture of the same
-window counted 407 requests, 40 files saved (29 new, 11 replacing stored ones), 23 documents read, 14 updated,
-6 renamed and 29 deleted, every planned number at 100%.
+for the lookup; on-premises it needs no Azure sign-in, only write access to the folder. Its set-up and clean-up use the
+user agent `AppSimulatorHousekeeping`, so a capture filtered on the simulator leaves them out. Tested end to end: with
+20 documents it sent 407 requests, and the capture of the same window counted 407 requests, 40 files saved (29 new, 11
+replacing stored ones), 23 documents read, 14 updated, 6 renamed and 29 deleted, every planned number at 100%.
+On-premises, with 12 documents, the capture counted 21 files created, 7 changed, 3 renamed and 21 deleted, and each
+sub-test's figures matched what the simulator printed for it.
 
 ### Where to run it
 
 - **On-premises:** a user PC, file server or application server at each site that will use Azure Storage.
+- **On-premises storage:** on the application server that uses the storage (or a server like it), so the counters show
+  the storage, the share and the network path as the application sees them. For an SMB share the counters are the SMB
+  client's view from that server; nothing is installed on the file server or NAS.
 - **In Azure:** an Azure VM, to separate the network from Azure Storage itself, or to test after a migration. On an
   Azure VM, the report also records the VM's region and size from Azure's instance metadata.
 - **Activity captures: anywhere.** A capture only reads Azure Resource Manager, Azure Monitor and Log Analytics over
@@ -588,6 +682,7 @@ window counted 407 requests, 40 files saved (29 new, 11 replacing stored ones), 
 | **IT and project leads** | A clear verdict and time-to-migrate in plain language, backed by evidence that holds up in a steering meeting |
 | **Network teams** | Exactly where the time goes, and proof of whether a link, proxy or routing change helped |
 | **Migration engineers** | The real throughput per site, the best parallel setting for AzCopy, and acceptance tests before the cut-over |
+| **Storage and infrastructure teams** | Performance Monitor-grade evidence of today's storage (latency per I/O, queue length, IOPS, busy time) for a local disk, SMB share, NAS or NFS mount, side by side with Azure |
 | **Security and compliance** | Read-only, least-privilege roles, no secrets on disk, a localhost-only app, readable source and no telemetry |
 | **Consultants and partners** | A repeatable, documented way to run and report performance tests with customers |
 
@@ -626,7 +721,15 @@ window counted 407 requests, 40 files saved (29 new, 11 replacing stored ones), 
 - **Reading blobs is billed** as normal read transactions and data transfer on your Azure bill.
 - **Built and tested for Windows.** With PowerShell 7 on other systems, the file pickers and network adapter details
   aren't available, and it hasn't been tested there.
-- **On-premises reads** can come from the Windows or storage-array cache.
+- **On-premises reads** can come from the storage array's or file server's own cache (the Windows file cache is
+  bypassed unless you choose to use it).
+- **On-premises counters describe the whole volume or share**, so other programs' I/O in the same seconds is included;
+  the report compares the bytes the tool read with the bytes the counters saw. On shared storage, results describe
+  what this computer experienced during the test window.
+- **NFS mounts** have no per-share I/O counters in Windows: the tool records the network adapter, TCP, the file cache
+  and CPU for them, and the latency of its own reads. Some NAS and NFS servers send no change notifications, so file
+  events may be missing there; the counters work regardless.
+- **On-premises captures are live only:** Windows keeps no history of its performance counters.
 
 ## Repository layout
 
@@ -635,6 +738,7 @@ Start-StoragePerformanceAnalyzer.cmd   double-click launcher (execution policy B
 Start-StoragePerformanceAnalyzer.ps1   host: start-up checks, local web server, unattended runs, Windows pickers, Azure sign-in, environment evidence
 tools/Start-AppActivitySimulator.ps1   optional: stands in for an application during an app-driven test (writes test documents in a folder of its own)
 src/engine/*.cs                        measurement engine (C#, compiled at start-up): REST client, runner, probe, recorder, activity capture, API,
+                                       on-premises storage (Windows performance counters, file events, unbuffered reads),
                                        saved plans and verdicts, PoC plan, activity log, AI pack
 web/                                   the local web app: pages, charts, report renderer, readiness and PoC scorecard, AI pack builder, command generator
 web/img/azure/                         Azure service icons (Microsoft Azure Architecture Icons, unchanged)
@@ -708,8 +812,9 @@ with its planned number, and prints what the capture should report. See
 [Try an app-driven test without your application](#try-an-app-driven-test-without-your-application).
 
 **Where must it run for an activity capture?**
-Anywhere with an Azure sign-in that can read the account's metrics and the workspace. A capture never connects to the
-storage account, so the application server isn't needed.
+For Azure, anywhere with an Azure sign-in that can read the account's metrics and the workspace: a capture never
+connects to the storage account, so the application server isn't needed. For on-premises storage, on the computer
+whose storage I/O you want to see, normally the application server: Windows counters are per computer.
 
 **Does the tool upload, download or connect to the storage account during an app-driven test?**
 No. The application makes every request. The tool reads Azure Monitor and Log Analytics (every 30 seconds while the
@@ -737,8 +842,25 @@ Only for Azure-side evidence (metrics and request logs) with Microsoft Entra ID.
 without them.
 
 **Which Azure services does it work with?**
-Azure Blob Storage, through the blob endpoint. The on-premises baseline works with any folder or UNC path the computer
-can read.
+Azure Blob Storage, through the blob endpoint. On-premises it works with any folder or UNC path the computer can read:
+a local disk, a mapped drive, an SMB share or NAS, or an NFS mount.
+
+**Can I test on-premises storage without Azure?**
+Yes. Connect only the on-premises folder on the Storage targets page, then run the tests on it (step 4) or capture
+your application working on it (step 5). No Azure sign-in is needed, and the report rates the storage the same way:
+latency per I/O, queue length, IOPS, throughput, busy time and what set the pace. See
+[On-premises storage](#on-premises-storage).
+
+**Is it the same as watching Performance Monitor?**
+It reads the same counters through the same Windows API (PDH), every second, for the storage behind the folder only,
+and adds what Performance Monitor can't: each sub-test's figures for its own period, file events, ratings, the
+likely limit, and a comparison with Azure. Download `perfmon-counters.csv` from the report to open the recording in
+Performance Monitor itself.
+
+**Why do the on-premises bytes differ a little from what the application wrote?**
+Windows counts every program's I/O on the volume or share, including the file system's own metadata and log writes,
+so the counters can show a little more than the application wrote. For the tool's own tests, the report compares the
+bytes the tool read with the bytes the counters saw.
 
 **Does it cost anything in Azure?**
 Reading blobs is billed as normal read transactions and data transfer. Request logs in Log Analytics are billed by your

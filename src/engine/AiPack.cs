@@ -34,7 +34,8 @@ namespace BlobPerfLab
             new[] { "azure-logs.json", "Azure Storage request logs (StorageBlobLogs, from Log Analytics), as returned by Azure." },
             new[] { "azure-classic-logs.json", "Azure Storage request logs (Storage Analytics logs, read from the $logs container), as parsed by the tool." },
             new[] { "azure-resource.json", "Configuration of the storage account and its diagnostic settings, as read from Azure Resource Manager." },
-            new[] { "azure-activity.json", "Application activity capture: the KQL the tool ran against StorageBlobLogs for the window, and every result table it returned (operations, minutes, callers, errors, uploads, sizes)." }
+            new[] { "azure-activity.json", "Application activity capture: the KQL the tool ran against StorageBlobLogs for the window, and every result table it returned (operations, minutes, callers, errors, uploads, sizes)." },
+            new[] { "onprem.json", "On-premises storage recorded during an application capture: what the folder is (local disk, SMB or NFS share, volume, disk, server), the Windows performance counters every second and the file events of the folder." }
         };
 
         public sealed class Entry

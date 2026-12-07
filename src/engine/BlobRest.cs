@@ -30,6 +30,7 @@ namespace BlobPerfLab
         public bool bypassProxy;
         public string sasInfo;       // non-secret SAS fields (sp, se, sv, spr, sr) for evidence; the signature is dropped
         public string fsPath;
+        public OnPremInfo fsInfo;    // what the on-premises folder is: local disk, SMB or NFS share, its volume and server
         public string configuredUtc;
     }
 
@@ -72,9 +73,14 @@ namespace BlobPerfLab
 
         public Task WriteAsync(byte[] buffer, int count, CancellationToken ct)
         {
-            if (hash != null) hash.TransformBlock(buffer, 0, count, null, 0);
-            Bytes += count;
+            Write(buffer, 0, count);
             return Task.FromResult(0);
+        }
+
+        public void Write(byte[] buffer, int offset, int count)
+        {
+            if (hash != null) hash.TransformBlock(buffer, offset, count, null, 0);
+            Bytes += count;
         }
 
         public void Complete()

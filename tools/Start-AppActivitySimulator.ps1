@@ -3,18 +3,23 @@
 <#
 .SYNOPSIS
     Application activity simulator for the app-driven tests of Azure Storage Performance Analyzer: it stands in for a
-    document application and uploads, downloads, edits, renames and deletes test documents on one storage account, so
-    an activity capture has real application activity to record.
+    document application and uploads, downloads, edits, renames and deletes test documents on one storage account, on
+    an on-premises folder (a local disk, an SMB share or NAS, an NFS mount), or on both at once, so an activity capture
+    has real application activity to record.
 
 .DESCRIPTION
-    THIS SCRIPT WRITES TO THE STORAGE ACCOUNT. The analyzer is read-only; this simulator plays the part of your
-    application, so it creates, changes and deletes blobs. It works only in a folder of its own in the container
-    (appsim/<date>-<time>-<id>/), never touches any other blob, and deletes everything it created at the end.
+    THIS SCRIPT WRITES TO THE STORAGE. The analyzer is read-only; this simulator plays the part of your application,
+    so it creates, changes and deletes files. It works only in a folder of its own - appsim/<date>-<time>-<id>/ in the
+    container, appsim-<date>-<time>-<id> in the on-premises folder - never touches anything else, and deletes
+    everything it created at the end.
 
-    The storage account is the one in the subscription, resource group and account name you give; any of them you
-    leave out comes from the analyzer's settings (data\settings.json), so by default it is the account the analyzer
-    captures. The account is looked up in Azure Resource Manager before anything is written: a wrong subscription,
-    resource group or name stops the script.
+    -Target Azure (the default), OnPrem or Both. For Azure, the storage account is the one in the subscription,
+    resource group and account name you give; any of them you leave out comes from the analyzer's settings
+    (data\settings.json), so by default it is the account the analyzer captures. The account is looked up in Azure
+    Resource Manager before anything is written: a wrong subscription, resource group or name stops the script. For
+    OnPrem, -Path is the folder the application works in (default: the folder of the analyzer's last on-premises
+    capture, or its on-premises target). With Both, every sub-test works on the account and on the folder at the same
+    time, like a hybrid application, inside the same Start and Finish markers.
 
     It runs the sub-tests of an app-driven test one after another, the way a document application does them:
       Bulk upload                     new documents (Put Blob) and two large drawings in 4 MiB blocks
@@ -28,19 +33,35 @@
       Many small operations (IOPS)    a burst of small requests: properties, previews, metadata and listings
       Response time (latency)         requests one at a time: properties, small reads and listings
       Bulk delete                     every document it created
-    Leave sub-tests out with -SubTests; the documents the others need are then uploaded before the capture starts.
+    On-premises, the same sub-tests are file operations: files written and flushed (several at once), read (the
+    first 64 KiB for a view), listed and searched, saved through a temporary file as Office does, overwritten, their
+    attributes changed, renamed in their folder, and deleted. Reads skip the Windows file cache by default
+    (-ReadCache Bypass), so the storage counters of the capture see them.
+    Leave sub-tests out with -SubTests; the documents the others need are then written before the capture starts.
 
-    With the analyzer running on this computer and a live capture of the same account, the simulator marks the start
-    and finish of every sub-test in the capture and sets their planned numbers, so the live view and the report show
-    each sub-test's period and its planned against logged count. It finds the analyzer on ports 8765 to 8784 (or at
-    -AnalyzerUrl) and reads the session token from the analyzer's page, as the browser does; when no capture runs
-    yet, it waits for one. At the end it prints what it did and what the capture should report.
+    With the analyzer running on this computer and a live capture of the same account (or of a folder that contains
+    the simulator's folder), the simulator marks the start and finish of every sub-test in the capture and sets their
+    planned numbers, so the live view and the report show each sub-test's period. It finds the analyzer on ports 8765
+    to 8784 (or at -AnalyzerUrl) and reads the session token from the analyzer's page, as the browser does; when no
+    capture runs yet, it waits for one. At the end it prints what it did and what the capture should report.
 
-    Sign-in: Microsoft Entra ID with Azure CLI (az login) or Az PowerShell (Connect-AzAccount). -Auth Entra (the
+    Azure sign-in: Microsoft Entra ID with Azure CLI (az login) or Az PowerShell (Connect-AzAccount). -Auth Entra (the
     default) needs Storage Blob Data Contributor on the account or the container. -Auth Key reads the account key with
     your sign-in (the listKeys permission, for example Contributor) and works with a container SAS made from it, valid
-    for 3 hours and kept in memory only. Looking up the account needs Reader on it.
-    Works with Windows PowerShell 5.1 and PowerShell 7+.
+    for 3 hours and kept in memory only. Looking up the account needs Reader on it. On-premises, the Windows user needs
+    write access to the folder. Works with Windows PowerShell 5.1 and PowerShell 7+.
+
+.PARAMETER Target
+    Azure (default), OnPrem or Both. Without -Target: OnPrem when only -Path is given, else what the analyzer's last
+    capture recorded, else Azure.
+
+.PARAMETER Path
+    The on-premises folder: a local folder (D:\AppData\Documents), a mapped drive, an SMB share or NAS
+    (\\fileserver\share\documents) or an NFS mount. The simulator creates appsim-<id> in it and deletes it at the end.
+
+.PARAMETER ReadCache
+    On-premises reads: Bypass (default) reads unbuffered, from the storage, so the capture's storage counters see every
+    read; Use reads through the Windows file cache, like an application that re-reads files it has just written.
 
 .PARAMETER SubscriptionId
     The subscription of the storage account (default: the analyzer's settings).
@@ -96,9 +117,22 @@
 
 .EXAMPLE
     .\tools\Start-AppActivitySimulator.ps1 -SubTests Upload, Modify, Rename, Delete -Documents 40 -Auth Key
+
+.EXAMPLE
+    .\tools\Start-AppActivitySimulator.ps1 -Target OnPrem -Path \\fileserver\documents\perftest
+    All nine sub-tests as file operations in \\fileserver\documents\perftest\appsim-<id>; no Azure sign-in needed.
+
+.EXAMPLE
+    .\tools\Start-AppActivitySimulator.ps1 -Target Both -Path D:\AppData\Documents
+    Every sub-test on the analyzer's storage account and on D:\AppData\Documents at the same time.
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
+    [ValidateSet('Azure', 'OnPrem', 'Both')]
+    [string]$Target,
+    [string]$Path,
+    [ValidateSet('Bypass', 'Use')]
+    [string]$ReadCache = 'Bypass',
     [string]$SubscriptionId,
     [string]$ResourceGroup,
     [string]$StorageAccount,
@@ -170,22 +204,48 @@ function Get-Setting([string]$Given, [string]$Name, [string]$Label) {
     if ($Saved -and $Saved.PSObject.Properties[$Name] -and ([string]$Saved.$Name).Trim()) { $FromSettings.Add($Label); return ([string]$Saved.$Name).Trim() }
     return ''
 }
+$AzureGiven = [bool]($SubscriptionId -or $ResourceGroup -or $StorageAccount -or $Container)
 $SubscriptionId = Get-Setting $SubscriptionId 'subscriptionId' 'subscription'
 $ResourceGroup = Get-Setting $ResourceGroup 'resourceGroup' 'resource group'
 $StorageAccount = (Get-Setting $StorageAccount 'account' 'account').ToLowerInvariant()
 $Container = Get-Setting $Container 'container' 'container'
+# What to work on: as given; OnPrem when only a folder is given; else what the analyzer's last capture recorded.
+if (-not $Target) {
+    $last = ''
+    if ($Saved -and $Saved.PSObject.Properties['capStorage']) { $last = [string]$Saved.capStorage }
+    if ($Path -and -not $AzureGiven) { $Target = 'OnPrem' }
+    elseif ($last -eq 'onprem') { $Target = 'OnPrem' }
+    elseif ($last -eq 'both') { $Target = 'Both' }
+    else { $Target = 'Azure' }
+}
+$UseAzure = $Target -ne 'OnPrem'
+$UseOnPrem = $Target -ne 'Azure'
+if ($UseOnPrem) {
+    $Path = Get-Setting $Path 'capOnpremPath' 'folder'
+    if (-not $Path) { $Path = Get-Setting '' 'fsPath' 'folder' }
+    if ($Path) { try { $Path = [IO.Path]::GetFullPath($Path).TrimEnd('\') } catch { } }
+    if ($Path -match '^[A-Za-z]:$') { $Path += '\' }
+}
 
 Write-Host ''
 Write-Host '  Azure Storage Performance Analyzer - application activity simulator' -ForegroundColor Cyan
 Write-Host '  It stands in for your application in an app-driven test. Unlike the analyzer, it WRITES to the storage' -ForegroundColor Yellow
-Write-Host '  account: only in a folder of its own, which it deletes at the end.' -ForegroundColor Yellow
+if ($Target -eq 'OnPrem') { Write-Host '  folder: only in a folder of its own, which it deletes at the end.' -ForegroundColor Yellow }
+elseif ($Target -eq 'Both') { Write-Host '  account and folder: only in folders of its own, which it deletes at the end.' -ForegroundColor Yellow }
+else { Write-Host '  account: only in a folder of its own, which it deletes at the end.' -ForegroundColor Yellow }
 Write-Host ''
 
 $problems = @()
-if ($SubscriptionId -notmatch '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { $problems += '-SubscriptionId   the subscription ID (a GUID) of the storage account' }
-if ($ResourceGroup -notmatch '^[-\w\.\(\)]{1,90}$') { $problems += '-ResourceGroup    the resource group of the storage account' }
-if ($StorageAccount -notmatch '^[a-z0-9]{3,24}$') { $problems += '-StorageAccount   the storage account name (3 to 24 lowercase letters and digits)' }
-if ($Container -notmatch '^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$') { $problems += '-Container        an existing container of the account' }
+if ($UseAzure) {
+    if ($SubscriptionId -notmatch '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { $problems += '-SubscriptionId   the subscription ID (a GUID) of the storage account' }
+    if ($ResourceGroup -notmatch '^[-\w\.\(\)]{1,90}$') { $problems += '-ResourceGroup    the resource group of the storage account' }
+    if ($StorageAccount -notmatch '^[a-z0-9]{3,24}$') { $problems += '-StorageAccount   the storage account name (3 to 24 lowercase letters and digits)' }
+    if ($Container -notmatch '^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$') { $problems += '-Container        an existing container of the account' }
+}
+if ($UseOnPrem) {
+    if (-not $Path) { $problems += '-Path             the on-premises folder the application works in (a local folder, a share or a mount)' }
+    elseif (-not [IO.Directory]::Exists($Path)) { $problems += ('-Path             {0} does not exist or this Windows user cannot open it' -f $Path) }
+}
 if ($UnknownSteps.Count) { $problems += '-SubTests         not a sub-test: ' + ($UnknownSteps -join ', ') + ' (use All, or ' + ($StepKeys -join ', ') + ')' }
 elseif (-not $Steps.Count) { $problems += '-SubTests         at least one sub-test (with -KeepFiles, another than Delete)' }
 if ($problems.Count) {
@@ -485,6 +545,357 @@ function Copy-Document([string]$From, [string]$To) {
     return $r
 }
 
+# ---------------------------------------------------------------- on-premises: file operations in the simulator's folder
+# File operations run on .NET worker threads, several at once like an application's, with their times; every path is
+# inside the simulator's own folder. C# 5, so Windows PowerShell 5.1 compiles it too.
+$FsCode = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace AppSimFs
+{
+    public sealed class Op
+    {
+        public string Kind;   // write, overwrite, savetemp, read, stat, list, search, props, rename, delete
+        public string Path;   // relative to the simulator's folder, '/' separated
+        public string To;     // rename target, or search pattern
+        public int Size;      // bytes to write, the most bytes to read (0 = all), or the most entries to list (0 = all)
+        public static Op Of(string kind, string path, string to, int size) { var o = new Op(); o.Kind = kind; o.Path = path ?? ""; o.To = to; o.Size = size; return o; }
+    }
+
+    public sealed class Phase
+    {
+        public Op[] Ops;
+        public int Parallel;
+        public int ThinkMs;
+        public static Phase Of(Op[] ops, int parallel, int thinkMs) { var p = new Phase(); p.Ops = ops ?? new Op[0]; p.Parallel = Math.Max(1, parallel); p.ThinkMs = Math.Max(0, thinkMs); return p; }
+    }
+
+    public sealed class StepResult
+    {
+        public int Ops, Failed, Written, Read, Saved, Attribs, Renamed, Deleted, Looked, Cached;
+        public long BytesWritten, BytesRead;
+        public double Ms;
+        public readonly List<double> Times = new List<double>();
+        public readonly Dictionary<string, int> Errors = new Dictionary<string, int>();
+        public double Pct(double p)
+        {
+            lock (this)
+            {
+                if (Times.Count == 0) return 0;
+                var s = Times.OrderBy(x => x).ToList();
+                return s[Math.Min(s.Count - 1, (int)Math.Floor(p * s.Count))];
+            }
+        }
+    }
+
+    public sealed class Fs
+    {
+        const int Sector = 4096;
+        readonly string root;
+        readonly bool bypass;
+        readonly byte[] noise;
+        readonly Random rnd = new Random();
+        readonly object sync = new object();
+        int temps;
+
+        public Fs(string root, bool bypassReads, byte[] noise) { this.root = root; bypass = bypassReads; this.noise = noise; }
+
+        public string Full(string rel) { return System.IO.Path.Combine(root, (rel ?? "").Replace('/', '\\')); }
+        int Next(int lo, int hi) { lock (sync) return rnd.Next(lo, hi); }
+
+        void WriteFile(string path, int size, FileMode mode)
+        {
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+            using (var fs = new FileStream(path, mode, FileAccess.Write, FileShare.Read, 1 << 16))
+            {
+                int done = 0;
+                while (done < size)
+                {
+                    int n = Math.Min(4 << 20, size - done);
+                    fs.Write(noise, Next(0, noise.Length - n), n);
+                    done += n;
+                }
+                fs.Flush(true);
+            }
+        }
+
+        // Unbuffered (from the storage, not from the Windows file cache) unless the storage refuses it; viaCache then
+        // tells the caller the read went through the cache.
+        long ReadFile(string path, int max, out bool viaCache)
+        {
+            viaCache = false;
+            long len = new FileInfo(path).Length;
+            long want = max > 0 ? Math.Min(len, max) : len;
+            if (bypass)
+            {
+                const int chunk = 1 << 20;
+                var buf = new byte[chunk + Sector];
+                var h = GCHandle.Alloc(buf, GCHandleType.Pinned);
+                try
+                {
+                    int pad = (int)((Sector - h.AddrOfPinnedObject().ToInt64() % Sector) % Sector);
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, (FileOptions)0x20000000))
+                    {
+                        long got = 0;
+                        while (got < want)
+                        {
+                            int ask = (int)Math.Min(chunk, (want - got + Sector - 1) / Sector * Sector);
+                            int n = fs.Read(buf, pad, ask);
+                            if (n <= 0) break;
+                            got += n;
+                            if (n < ask) break;
+                        }
+                        return Math.Min(got, want);
+                    }
+                }
+                catch (IOException) { }
+                catch (ArgumentException) { }
+                finally { h.Free(); }
+                viaCache = true;
+            }
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 16))
+            {
+                var buf = new byte[1 << 16];
+                long got = 0;
+                int n;
+                while (got < want && (n = fs.Read(buf, 0, (int)Math.Min(buf.Length, want - got))) > 0) got += n;
+                return got;
+            }
+        }
+
+        void Exec(Op op, StepResult r)
+        {
+            var sw = Stopwatch.StartNew();
+            string err = null;
+            long w = 0, rd = 0;
+            bool viaCache = false;
+            string path = Full(op.Path);
+            try
+            {
+                switch (op.Kind)
+                {
+                    case "write": WriteFile(path, op.Size, FileMode.Create); w = op.Size; break;
+                    case "overwrite": WriteFile(path, op.Size, FileMode.Create); w = op.Size; break;
+                    case "savetemp":
+                        {
+                            // as Office saves: the new content in a temporary file, the document renamed away, the
+                            // temporary file renamed to the document, the old one deleted
+                            int k = Interlocked.Increment(ref temps);
+                            string dir = System.IO.Path.GetDirectoryName(path);
+                            string tmp = System.IO.Path.Combine(dir, "~WRD" + k.ToString("0000") + ".tmp");
+                            string bak = System.IO.Path.Combine(dir, "~WRL" + k.ToString("0000") + ".tmp");
+                            WriteFile(tmp, op.Size, FileMode.CreateNew);
+                            File.Move(path, bak);
+                            File.Move(tmp, path);
+                            File.Delete(bak);
+                            w = op.Size;
+                            break;
+                        }
+                    case "read": { bool vc; rd = ReadFile(path, op.Size, out vc); viaCache = vc; break; }
+                    case "stat":
+                        {
+                            var fi = new FileInfo(path);
+                            fi.Refresh();
+                            if (!fi.Exists) throw new FileNotFoundException("not found", op.Path);
+                            rd = 0;
+                            break;
+                        }
+                    case "list":
+                        {
+                            var e = Directory.EnumerateFileSystemEntries(path);
+                            int c = (op.Size > 0 ? e.Take(op.Size) : e).Count();
+                            if (c < 0) throw new IOException();
+                            break;
+                        }
+                    case "search": Directory.EnumerateFiles(path, op.To, SearchOption.AllDirectories).Count(); break;
+                    case "props":
+                        {
+                            var a = File.GetAttributes(path);
+                            File.SetAttributes(path, a ^ FileAttributes.NotContentIndexed);
+                            File.SetAttributes(path, a);
+                            break;
+                        }
+                    case "rename": File.Move(path, Full(op.To)); break;
+                    case "delete":
+                        if (!File.Exists(path)) throw new FileNotFoundException("not found", op.Path);
+                        File.Delete(path);
+                        break;
+                    default: throw new ArgumentException("unknown operation " + op.Kind);
+                }
+            }
+            catch (Exception ex) { err = op.Kind + ": " + ex.GetType().Name.Replace("Exception", ""); }
+            double ms = sw.Elapsed.TotalMilliseconds;
+            lock (r)
+            {
+                r.Ops++;
+                r.Times.Add(ms);
+                if (err != null)
+                {
+                    r.Failed++;
+                    int c;
+                    r.Errors.TryGetValue(err, out c);
+                    r.Errors[err] = c + 1;
+                    return;
+                }
+                r.BytesWritten += w;
+                r.BytesRead += rd;
+                if (viaCache) r.Cached++;
+                if (op.Kind == "write") r.Written++;
+                else if (op.Kind == "overwrite" || op.Kind == "savetemp") r.Saved++;
+                else if (op.Kind == "props") r.Attribs++;
+                else if (op.Kind == "read") r.Read++;
+                else if (op.Kind == "rename") r.Renamed++;
+                else if (op.Kind == "delete") r.Deleted++;
+                else r.Looked++;
+            }
+        }
+
+        // The phases one after another; in each, up to Parallel operations at once, each started after a random pause
+        // of up to ThinkMs.
+        public StepResult Run(Phase[] phases)
+        {
+            var r = new StepResult();
+            var sw = Stopwatch.StartNew();
+            foreach (var p in phases)
+            {
+                using (var sem = new SemaphoreSlim(p.Parallel))
+                {
+                    var tasks = new List<Task>();
+                    foreach (var op in p.Ops)
+                    {
+                        if (p.ThinkMs > 0) Thread.Sleep(Next(p.ThinkMs / 4, p.ThinkMs + 1));
+                        sem.Wait();
+                        var o = op;
+                        tasks.Add(Task.Run(() => { try { Exec(o, r); } finally { sem.Release(); } }));
+                    }
+                    Task.WaitAll(tasks.ToArray());
+                }
+            }
+            r.Ms = sw.Elapsed.TotalMilliseconds;
+            return r;
+        }
+
+        public Task<StepResult> Start(Phase[] phases) { return Task.Run(() => Run(phases)); }
+    }
+}
+'@
+
+# The simulator's names for a document on-premises: a rename stays in the document's folder (a true rename for the
+# file system), so the renamed documents keep their folder there.
+$OpName = @{}
+function Get-OpPath([string]$Name) { if ($OpName.ContainsKey($Name)) { return [string]$OpName[$Name] } return $Name }
+function New-OpSpec([string]$Kind, [string]$Name, [int]$Size = 0, [string]$To = $null) { return [AppSimFs.Op]::Of($Kind, (Get-OpPath $Name), $To, $Size) }
+function New-OpPhase($Ops, [int]$Par, [int]$Think) { return [AppSimFs.Phase]::Of([AppSimFs.Op[]]@($Ops), $Par, $Think) }
+
+# What each sub-test does on-premises: the same documents as in Azure, as file operations.
+function Get-OnPremPhases([string]$Code) {
+    switch ($Code) {
+        'UPLOAD' { return @((New-OpPhase @($Docs | ForEach-Object { New-OpSpec 'write' $_ $Size[$_] }) $Parallel 300), (New-OpPhase @($Large | ForEach-Object { New-OpSpec 'write' $_ $Size[$_] }) 1 0)) }
+        'DOWNLOAD' { return @((New-OpPhase (@($Full | ForEach-Object { New-OpSpec 'read' $_ 0 }) + @($View | ForEach-Object { New-OpSpec 'read' $_ 64KB })) $Parallel 250), (New-OpPhase @(New-OpSpec 'read' $Large[0] 0) 1 0)) }
+        'META' {
+            $ops = @(New-OpSpec 'list' '' 0)
+            foreach ($f in $ListFolders) { $ops += New-OpSpec 'list' $f 0 }
+            $ops += New-OpSpec 'search' 'Invoices' 0 'INV-2026*'
+            $ops += New-OpSpec 'search' 'Projects' 0 'Tower B*'
+            $ops += @($PropsRead | ForEach-Object { New-OpSpec 'stat' $_ 0 })
+            $ops += @($MetaRead | ForEach-Object { New-OpSpec 'stat' $_ 0 })
+            return @(New-OpPhase $ops 2 250)
+        }
+        'MODIFY' {
+            $edit = @()
+            foreach ($n in $OpenEdit) { $edit += New-OpSpec 'read' $n 0; $edit += New-OpSpec 'savetemp' $n (New-Size) }
+            $tag = @()
+            foreach ($n in $IfMatch) { $tag += New-OpSpec 'stat' $n 0; $tag += New-OpSpec 'overwrite' $n (New-Size) }
+            return @((New-OpPhase $edit 1 450), (New-OpPhase @($Overwrite | ForEach-Object { New-OpSpec 'overwrite' $_ (New-Size) }) 2 300),
+                (New-OpPhase $tag 1 200), (New-OpPhase @($Props | ForEach-Object { New-OpSpec 'props' $_ 0 }) 1 300), (New-OpPhase @(New-OpSpec 'overwrite' $Large[0] 5MB) 1 0))
+        }
+        'RENAME' { return @(New-OpPhase @(for ($i = 0; $i -lt $RenameFrom.Count; $i++) { New-OpSpec 'rename' $RenameFrom[$i] 0 (Get-OpPath $RenameTo[$i]) }) 1 700) }
+        'CONCUR' {
+            $wave = @(New-OpSpec 'write' $UserA $Size[$UserA])
+            for ($i = 0; $i -lt 3; $i++) {
+                $wave += New-OpSpec 'write' $Inbox[$i] $Size[$Inbox[$i]]
+                $wave += New-OpSpec 'read' $ConcurRead[3 + $i] 0
+                $wave += New-OpSpec 'read' $ConcurRead[$i] 0
+                $wave += New-OpSpec 'write' $Inbox[3 + $i] $Size[$Inbox[3 + $i]]
+            }
+            return @((New-OpPhase $wave 12 60), (New-OpPhase (@(New-OpSpec 'read' $UserA 0) + @($Inbox | ForEach-Object { New-OpSpec 'read' $_ 0 })) 12 40))
+        }
+        'IOPS' {
+            $ops = New-Object System.Collections.Generic.List[object]
+            for ($i = 0; $i -lt $IopsCount; $i++) {
+                $n = $IopsLive[$i % $IopsLive.Count]
+                $k = $i % 10
+                if ($k -lt 5 -or $k -eq 8) { $ops.Add((New-OpSpec 'stat' $n 0)) }
+                elseif ($k -lt 8) { $ops.Add((New-OpSpec 'read' $Preview[$i % $Preview.Count] 4KB)) }
+                else { $ops.Add((New-OpSpec 'list' $OpFolders[$i % $OpFolders.Count] 10)) }
+            }
+            return @(New-OpPhase $ops.ToArray() 16 0)
+        }
+        'LAT' {
+            $ops = @()
+            for ($i = 0; $i -lt 36; $i++) {
+                switch ($i % 3) {
+                    0 { $ops += New-OpSpec 'stat' $IopsLive[$i % $IopsLive.Count] 0 }
+                    1 { $ops += New-OpSpec 'read' $Preview[$i % $Preview.Count] 64KB }
+                    default { $ops += New-OpSpec 'list' $OpFolders[$i % $OpFolders.Count] 5 }
+                }
+            }
+            return @(New-OpPhase $ops 1 450)
+        }
+        'DEL' { return @(New-OpPhase @($ToDelete | ForEach-Object { New-OpSpec 'delete' $_ 0 }) $Parallel 200) }
+    }
+    return @()
+}
+function Get-OnPremPlan([string]$Code) {
+    switch ($Code) {
+        'UPLOAD' { return '{0} documents written and flushed, {1} at a time, then 2 drawings of 9 MiB' -f $Docs.Count, $Parallel }
+        'DOWNLOAD' { return '{0} documents read and {1} viewed (their first 64 KiB), {2} at a time, then a 9 MiB drawing' -f $Full.Count, $View.Count, $Parallel }
+        'META' { return 'the folder, {0} sub-folders, 2 searches by name and the properties of {1} documents' -f $ListFolders.Count, ($PropsRead.Count + $MetaRead.Count) }
+        'MODIFY' { return '{0} opened, edited and saved through a temporary file; {1} overwritten; {2} checked and saved; attributes of {3} changed; a drawing saved again' -f $OpenEdit.Count, $Overwrite.Count, $IfMatch.Count, $Props.Count }
+        'RENAME' { return '{0} documents renamed in their folder' -f $RenameFrom.Count }
+        'CONCUR' { return 'user A writes and opens a 16 MiB drawing while users B and C each write 3 documents and open 3 others, up to 12 at once' }
+        'IOPS' { return '{0} small operations, 16 at a time: properties, previews (first 4 KiB) and folder listings' -f $IopsCount }
+        'LAT' { return '36 operations one at a time: properties, small reads (64 KiB) and listings' }
+        'DEL' { return 'all {0} documents it created, {1} at a time' -f $ToDelete.Count, $Parallel }
+    }
+    return ''
+}
+function Format-OnPremDone([string]$Code, $R) {
+    $t = switch ($Code) {
+        'UPLOAD' { '{0} files written ({1})' -f $R.Written, (Format-Size $R.BytesWritten) }
+        'DOWNLOAD' { '{0} files read ({1})' -f $R.Read, (Format-Size $R.BytesRead) }
+        'META' { '{0} listings, searches and property reads' -f $R.Looked }
+        'MODIFY' { '{0} saves ({1} written); attributes of {2} changed' -f $R.Saved, (Format-Size $R.BytesWritten), $R.Attribs }
+        'RENAME' { '{0} files renamed' -f $R.Renamed }
+        'CONCUR' { '{0} operations, {1} written and {2} read' -f $R.Ops, (Format-Size $R.BytesWritten), (Format-Size $R.BytesRead) }
+        'IOPS' { '{0} operations, about {1:N0} per second' -f $R.Ops, ($R.Ops / [Math]::Max(0.001, $R.Ms / 1000)) }
+        'LAT' { '{0} operations; {1:N1} ms typically, p95 {2:N1} ms' -f $R.Ops, $R.Pct(0.5), $R.Pct(0.95) }
+        'DEL' { '{0} files deleted' -f $R.Deleted }
+        default { '{0} operations' -f $R.Ops }
+    }
+    if ($R.Failed) { $t += ' ({0} failed: {1})' -f $R.Failed, ((@($R.Errors.GetEnumerator() | ForEach-Object { '{0} x{1}' -f $_.Key, $_.Value })) -join ', ') }
+    if ($R.Cached) { $t += ' ({0} read(s) went through the Windows file cache: the storage refused unbuffered reads)' -f $R.Cached }
+    return $t
+}
+# The simulator's own on-premises folder, and nothing else: its name and its parent are checked before it is deleted.
+function Remove-OnPremFolder {
+    $script:OpCleanTried = $true
+    if (-not $OpRoot -or -not [IO.Directory]::Exists($OpRoot)) { return [pscustomobject]@{ Found = 0; Deleted = 0 } }
+    $leaf = Split-Path -Leaf $OpRoot
+    $parent = (Split-Path -Parent $OpRoot).TrimEnd('\')
+    if ($leaf -notlike 'appsim-*' -or $parent -ne $Path.TrimEnd('\')) { throw "Not the simulator's folder: $OpRoot" }
+    $files = @([IO.Directory]::GetFiles($OpRoot, '*', [IO.SearchOption]::AllDirectories)).Count
+    [IO.Directory]::Delete($OpRoot, $true)
+    return [pscustomobject]@{ Found = $files; Deleted = $files }
+}
+
 # ---------------------------------------------------------------- the analyzer: markers and planned numbers
 function Get-Capture($A) {
     try { return Invoke-RestMethod -Uri ($A.Url + '/api/capture/status') -Headers @{ 'X-PerfLab-Token' = $A.Token } -TimeoutSec 5 }
@@ -518,12 +929,28 @@ function Find-Analyzers {
     return $found
 }
 
-# The analyzer whose capture runs on this account, else one with any capture running (Use-Capture says it watches
-# another account), else $null.
+# Whether a capture records what the simulator does: its account (Azure), or a folder that contains the simulator's
+# folder (on-premises).
+function Test-Under([string]$Inner, [string]$Outer) {
+    if (-not $Inner -or -not $Outer) { return $false }
+    $o = $Outer.TrimEnd('\') + '\'
+    return ($Inner.TrimEnd('\') + '\').StartsWith($o, [StringComparison]::OrdinalIgnoreCase)
+}
+function Test-CaptureFor($C) {
+    if (-not ($C -and $C.active)) { return $false }
+    $st = [string]$C.storage
+    if (-not $st) { $st = 'azure' }
+    if ($UseAzure -and $st -ne 'onprem' -and ([string]$C.accountName).ToLowerInvariant() -eq $StorageAccount) { return $true }
+    if ($UseOnPrem -and $st -ne 'azure' -and (Test-Under $Path ([string]$C.onpremPath))) { return $true }
+    return $false
+}
+
+# The analyzer whose capture records this simulation, else one with any capture running (Use-Capture says what it
+# watches instead), else $null.
 function Select-Capture([object[]]$List, [bool]$Refresh = $false) {
     if ($Refresh) { foreach ($a in $List) { $a.Capture = Get-Capture $a } }
     $running = @($List | Where-Object { $_.Capture -and $_.Capture.active })
-    $mine = @($running | Where-Object { ([string]$_.Capture.accountName).ToLowerInvariant() -eq $StorageAccount })
+    $mine = @($running | Where-Object { Test-CaptureFor $_.Capture })
     if ($mine.Count) { return $mine[0] }
     if ($running.Count) { return $running[0] }
     return $null
@@ -560,15 +987,27 @@ function Wait-Capture([object[]]$List) {
     return $null
 }
 
-# Checks the running capture against the simulation (the account, the filter, the ticked sub-tests) and sets the
-# planned numbers of the document sub-tests. $false when the capture watches another account.
+# Checks the running capture against the simulation (the account or the folder, the filter, the ticked sub-tests) and
+# sets the planned numbers of the document sub-tests. $false when the capture records neither.
 function Use-Capture($C) {
-    if (([string]$C.accountName).ToLowerInvariant() -ne $StorageAccount) {
-        Write-Note ('The capture in the analyzer watches {0}, not {1}: the simulator does not mark its sub-tests in it.' -f $C.accountName, $StorageAccount)
+    $st = [string]$C.storage
+    if (-not $st) { $st = 'azure' }
+    $azureIn = $UseAzure -and $st -ne 'onprem' -and ([string]$C.accountName).ToLowerInvariant() -eq $StorageAccount
+    $onpremIn = $UseOnPrem -and $st -ne 'azure' -and (Test-Under $Path ([string]$C.onpremPath))
+    if ($UseAzure -and -not $azureIn) {
+        if ($st -eq 'onprem') { Write-Note 'The capture in the analyzer records on-premises storage only: the Azure part of the simulation is not in it.' }
+        else { Write-Note ('The capture in the analyzer watches {0}, not {1}: the Azure part of the simulation is not in it.' -f $C.accountName, $StorageAccount) }
+    }
+    if ($UseOnPrem -and -not $onpremIn) {
+        if ($st -eq 'azure') { Write-Note 'The capture in the analyzer records Azure only: the on-premises part of the simulation is not in it.' }
+        else { Write-Note ('The capture in the analyzer watches {0}; the simulator works in {1}, so its file events are not in the capture (its I/O is, when it is the same volume or share).' -f $C.onpremPath, $Path) }
+    }
+    if (-not $azureIn -and -not $onpremIn) {
+        Write-Note 'The simulator does not mark its sub-tests in that capture.'
         return $false
     }
     $f = $C.filter
-    if ($f) {
+    if ($azureIn -and $f) {
         if ($f.userAgent -and $UserAgent.IndexOf([string]$f.userAgent, [StringComparison]::OrdinalIgnoreCase) -lt 0) { Write-Note ("The capture counts only user agents with '{0}', so it leaves the simulator ('{1}') out." -f $f.userAgent, $UserAgent) }
         if ($f.container -and [string]$f.container -ne $Container) { Write-Note ('The capture counts only container {0}; the simulator works in {1}.' -f $f.container, $Container) }
         elseif ($f.prefix -and -not $Prefix.StartsWith([string]$f.prefix)) { Write-Note ('The capture counts only blobs starting with {0}; the simulator works under {1}.' -f $f.prefix, $Prefix) }
@@ -586,8 +1025,10 @@ function Use-Capture($C) {
     $notRun = @($Catalog | Where-Object { $ticked -contains $_.Code -and $codes -notcontains $_.Code } | ForEach-Object { $_.Title })
     if ($notRun.Count) { Write-Note ('Ticked in the capture but not simulated (the report says why they have no result): ' + ($notRun -join ', ') + '.') }
     $planned = @{}
-    foreach ($k in 'UPLOAD', 'DOWNLOAD', 'MODIFY', 'RENAME', 'DEL') {
-        if ($codes -contains $k -and (-not $ticked.Count -or $ticked -contains $k) -and $Expect[$k] -gt 0) { $planned[$k] = [int]$Expect[$k] }
+    if ($azureIn) {
+        foreach ($k in 'UPLOAD', 'DOWNLOAD', 'MODIFY', 'RENAME', 'DEL') {
+            if ($codes -contains $k -and (-not $ticked.Count -or $ticked -contains $k) -and $Expect[$k] -gt 0) { $planned[$k] = [int]$Expect[$k] }
+        }
     }
     $script:Live = $true
     if ($planned.Count) {
@@ -599,12 +1040,24 @@ function Use-Capture($C) {
 
 # ---------------------------------------------------------------- the sub-tests
 function Start-Step($Step, [string]$Plan) {
-    $script:Phase = [pscustomobject]@{ Step = $Step; Plan = $Plan; Done = ''; Requests = 0; Failed = 0; Up = 0L; Down = 0L; Errors = @{}; Watch = [Diagnostics.Stopwatch]::StartNew() }
+    $script:Phase = [pscustomobject]@{ Step = $Step; Plan = $Plan; Done = ''; Requests = 0; Failed = 0; Up = 0L; Down = 0L; Errors = @{}; Watch = [Diagnostics.Stopwatch]::StartNew(); OnPrem = $null }
     Write-Host ('  [{0}] {1}: {2}' -f (Get-Date -Format 'HH:mm:ss'), $Step.Title, $Plan) -ForegroundColor White
     Send-Analyzer '/api/capture/marker' @{ label = $Step.Title + ' started'; text = 'Simulator: ' + $Plan }
+    # On-premises, the same sub-test runs on worker threads while the Azure requests go out (Both), or alone (OnPrem).
+    if ($UseOnPrem) { $script:OpTask = $Fs.Start([AppSimFs.Phase[]]@(Get-OnPremPhases $Step.Code)) }
 }
 function Stop-Step([string]$Done) {
     $p = $script:Phase
+    if ($script:OpTask) {
+        $r = $script:OpTask.GetAwaiter().GetResult()
+        $script:OpTask = $null
+        $p.OnPrem = $r
+        $p.Requests += $r.Ops
+        $p.Failed += $r.Failed
+        foreach ($e in $r.Errors.GetEnumerator()) { $p.Errors['on-premises ' + $e.Key] = $e.Value }
+        $txt = Format-OnPremDone $p.Step.Code $r
+        if ($Done) { $Done += '; on-premises: ' + $txt } elseif ($UseAzure) { $Done = 'on-premises: ' + $txt } else { $Done = $txt }
+    }
     $p.Watch.Stop()
     $p.Done = $Done
     Send-Analyzer '/api/capture/marker' @{ label = $p.Step.Title + ' finished'; text = 'Simulator: ' + $Done }
@@ -612,9 +1065,16 @@ function Stop-Step([string]$Done) {
     if ($p.Failed) { $extra = '; FAILED: ' + (($p.Errors.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { '{0} x{1}' -f $_.Key, $_.Value }) -join ', ') }
     $color = 'DarkGray'
     if ($p.Failed) { $color = 'Yellow' }
-    Write-Host ('             {0} ({1} requests in {2:N1} s){3}' -f $Done, $p.Requests, $p.Watch.Elapsed.TotalSeconds, $extra) -ForegroundColor $color
+    $what = 'requests'
+    if (-not $UseAzure) { $what = 'file operations' } elseif ($UseOnPrem) { $what = 'requests and file operations' }
+    Write-Host ('             {0} ({1} {2} in {3:N1} s){4}' -f $Done, $p.Requests, $what, $p.Watch.Elapsed.TotalSeconds, $extra) -ForegroundColor $color
     $Report.Add($p)
     $script:Phase = $null
+}
+# A sub-test on the on-premises folder alone (-Target OnPrem).
+function Invoke-OnPremStep($Step) {
+    Start-Step $Step (Get-OnPremPlan $Step.Code)
+    Stop-Step ''
 }
 function Format-Size([double]$Bytes) {
     if ($Bytes -ge 1GB) { return '{0:N2} GiB' -f ($Bytes / 1GB) }
@@ -829,6 +1289,10 @@ $Props = Get-Slice $Docs ($half + $quarter) 3
 $Snap = Get-Slice $Props 0 2
 $RenameFrom = Get-Slice $Docs ($Documents - $renames) $renames
 $RenameTo = @($RenameFrom | ForEach-Object { $leaf = $_.Split('/')[-1]; 'Approved/' + [IO.Path]::GetFileNameWithoutExtension($leaf) + ' (final)' + [IO.Path]::GetExtension($leaf) })
+for ($i = 0; $i -lt $RenameFrom.Count; $i++) {
+    $leaf = $RenameFrom[$i].Split('/')[-1]
+    $OpName[$RenameTo[$i]] = $RenameFrom[$i].Substring(0, $RenameFrom[$i].Length - $leaf.Length) + [IO.Path]::GetFileNameWithoutExtension($leaf) + ' (final)' + [IO.Path]::GetExtension($leaf)
+}
 
 # What the capture should count over the whole window, the way the analyzer counts it: files saved (new and replacing
 # stored ones), documents read, updated, renamed and deleted. The documents in the folder change as the sub-tests run
@@ -863,6 +1327,7 @@ if (-not $Preview.Count) { $Preview = @($Live | Select-Object -First 12) }
 if ((Test-Step 'Iops') -or (Test-Step 'Latency')) { foreach ($n in $Preview) { $null = $Read.Add($n) } }
 $IopsLive = $Live.ToArray()
 $IopsFolders = @($IopsLive | ForEach-Object { $_.Split('/')[0] } | Select-Object -Unique)
+$OpFolders = @($IopsLive | ForEach-Object { (Get-OpPath $_).Split('/')[0] } | Select-Object -Unique)
 $IopsCount = [Math]::Min(2000, [Math]::Max(200, 10 * $Documents))
 $ToDelete = $Live.ToArray()
 $Expect = @{ UPLOAD = $NewFiles + $Saves; DOWNLOAD = $Read.Count; MODIFY = $Updated.Count; RENAME = 0; DEL = 0 }
@@ -889,69 +1354,96 @@ $BlobBase = "https://$StorageAccount.blob.core.windows.net"
 $Hns = $false; $Versioning = $false; $SoftDelete = ''
 $Identity = [pscustomobject]@{ Name = ''; ObjectId = ''; AppId = '' }
 $SignIn = ''
+$script:OpTask = $null
+$script:OpCreated = $false
+$script:OpCleanTried = $false
+$OpRoot = $null
+$Fs = $null
 try {
-    # The account, by subscription, resource group and name.
-    $script:ArmToken = Get-AzureToken 'https://management.azure.com/'
-    if (-not $script:ArmToken) { throw "No Azure sign-in for subscription $SubscriptionId. Sign in with 'az login' (Azure CLI) or 'Connect-AzAccount' (Az PowerShell), then start the simulator again." }
-    $Rid = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroup/providers/Microsoft.Storage/storageAccounts/$StorageAccount"
-    $acct = Invoke-Arm 'GET' ($Rid + '?api-version=2023-05-01')
-    $AcctText = $StorageAccount
-    if ($acct.Status -eq 200) {
-        $pr = $acct.Json.properties
-        if ($pr.primaryEndpoints.blob) { $BlobBase = ([string]$pr.primaryEndpoints.blob).TrimEnd('/') }
-        $Hns = [bool]$pr.isHnsEnabled
-        $AcctText = '{0} ({1}, {2}, {3})' -f $StorageAccount, $acct.Json.sku.name, $acct.Json.kind, $acct.Json.location
-        if ($Auth -eq 'Key' -and $pr.PSObject.Properties['allowSharedKeyAccess'] -and $pr.allowSharedKeyAccess -eq $false) { throw 'Shared key access is turned off for this account: run the simulator with -Auth Entra.' }
-        $svc = Invoke-Arm 'GET' ($Rid + '/blobServices/default?api-version=2023-05-01')
-        if ($svc.Status -eq 200 -and $svc.Json.properties) {
-            $Versioning = [bool]$svc.Json.properties.isVersioningEnabled
-            $dr = $svc.Json.properties.deleteRetentionPolicy
-            if ($dr -and $dr.enabled) { $SoftDelete = [string]$dr.days }
+    if ($UseAzure) {
+        # The account, by subscription, resource group and name.
+        $script:ArmToken = Get-AzureToken 'https://management.azure.com/'
+        if (-not $script:ArmToken) { throw "No Azure sign-in for subscription $SubscriptionId. Sign in with 'az login' (Azure CLI) or 'Connect-AzAccount' (Az PowerShell), then start the simulator again." }
+        $Rid = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroup/providers/Microsoft.Storage/storageAccounts/$StorageAccount"
+        $acct = Invoke-Arm 'GET' ($Rid + '?api-version=2023-05-01')
+        $AcctText = $StorageAccount
+        if ($acct.Status -eq 200) {
+            $pr = $acct.Json.properties
+            if ($pr.primaryEndpoints.blob) { $BlobBase = ([string]$pr.primaryEndpoints.blob).TrimEnd('/') }
+            $Hns = [bool]$pr.isHnsEnabled
+            $AcctText = '{0} ({1}, {2}, {3})' -f $StorageAccount, $acct.Json.sku.name, $acct.Json.kind, $acct.Json.location
+            if ($Auth -eq 'Key' -and $pr.PSObject.Properties['allowSharedKeyAccess'] -and $pr.allowSharedKeyAccess -eq $false) { throw 'Shared key access is turned off for this account: run the simulator with -Auth Entra.' }
+            $svc = Invoke-Arm 'GET' ($Rid + '/blobServices/default?api-version=2023-05-01')
+            if ($svc.Status -eq 200 -and $svc.Json.properties) {
+                $Versioning = [bool]$svc.Json.properties.isVersioningEnabled
+                $dr = $svc.Json.properties.deleteRetentionPolicy
+                if ($dr -and $dr.enabled) { $SoftDelete = [string]$dr.days }
+            }
         }
-    }
-    elseif (($acct.Status -eq 401 -or $acct.Status -eq 403) -and $Auth -eq 'Entra') {
-        Write-Note ('Azure Resource Manager does not let this sign-in read the account ({0}), so its subscription and resource group are not checked.' -f $acct.Message)
-        $AcctText = $StorageAccount + ' (not checked in Azure Resource Manager)'
-    }
-    else { throw ('Storage account {0} was not found in resource group {1} of subscription {2}: {3}' -f $StorageAccount, $ResourceGroup, $SubscriptionId, $acct.Message) }
+        elseif (($acct.Status -eq 401 -or $acct.Status -eq 403) -and $Auth -eq 'Entra') {
+            Write-Note ('Azure Resource Manager does not let this sign-in read the account ({0}), so its subscription and resource group are not checked.' -f $acct.Message)
+            $AcctText = $StorageAccount + ' (not checked in Azure Resource Manager)'
+        }
+        else { throw ('Storage account {0} was not found in resource group {1} of subscription {2}: {3}' -f $StorageAccount, $ResourceGroup, $SubscriptionId, $acct.Message) }
 
-    # The data: Microsoft Entra ID, or a container SAS made from the account key.
-    if ($Auth -eq 'Key') {
-        $k = Invoke-Arm 'POST' ($Rid + '/listKeys?api-version=2023-05-01')
-        if ($k.Status -ne 200) { throw ('Could not read the account key ({0}). -Auth Key needs the listKeys permission (for example Contributor or Storage Account Key Operator Service Role); or use -Auth Entra.' -f $k.Message) }
-        $script:Sas = New-ContainerSas ([Convert]::FromBase64String([string]$k.Json.keys[0].value))
-        $k = $null
-        $SignIn = 'account key (a container SAS for 3 hours, in memory only)'
+        # The data: Microsoft Entra ID, or a container SAS made from the account key.
+        if ($Auth -eq 'Key') {
+            $k = Invoke-Arm 'POST' ($Rid + '/listKeys?api-version=2023-05-01')
+            if ($k.Status -ne 200) { throw ('Could not read the account key ({0}). -Auth Key needs the listKeys permission (for example Contributor or Storage Account Key Operator Service Role); or use -Auth Entra.' -f $k.Message) }
+            $script:Sas = New-ContainerSas ([Convert]::FromBase64String([string]$k.Json.keys[0].value))
+            $k = $null
+            $SignIn = 'account key (a container SAS for 3 hours, in memory only)'
+        }
+        else {
+            $script:StorageToken = Get-AzureToken 'https://storage.azure.com/'
+            if (-not $script:StorageToken) { throw 'No Azure sign-in token for Azure Storage.' }
+            $Identity = Get-TokenIdentity $script:StorageToken
+            $SignIn = 'Microsoft Entra ID, ' + $Identity.Name
+        }
+        $probe = New-Spec 'ListBlobs' 'GET' '' ('restype=container&comp=list&maxresults=1&prefix=' + [Uri]::EscapeDataString($Prefix)) $null
+        $probe.House = $true
+        $first = Invoke-Blob $probe
+        if ($first.Status -eq 404) { throw ('Container {0} was not found in {1}. Create it, or name another with -Container.' -f $Container, $StorageAccount) }
+        if ($first.Status -eq 401 -or $first.Status -eq 403) { throw (Get-AccessHint $first).Replace('may not write', 'may not read') }
+        if (-not (Test-Ok $first)) { throw ('The storage account answered {0} {1}.' -f $first.Status, $first.Code) }
     }
-    else {
-        $script:StorageToken = Get-AzureToken 'https://storage.azure.com/'
-        if (-not $script:StorageToken) { throw 'No Azure sign-in token for Azure Storage.' }
-        $Identity = Get-TokenIdentity $script:StorageToken
-        $SignIn = 'Microsoft Entra ID, ' + $Identity.Name
+    if ($UseOnPrem) {
+        # The simulator's own folder in the on-premises folder; the file operations run in compiled code.
+        if (-not ('AppSimFs.Fs' -as [type])) { Add-Type -TypeDefinition $FsCode -Language CSharp }
+        $OpRoot = Join-Path $Path ('appsim-' + $RunId)
+        if ([IO.Directory]::Exists($OpRoot)) { throw "The folder $OpRoot exists already." }
+        $Fs = [AppSimFs.Fs]::new($OpRoot, ($ReadCache -eq 'Bypass'), $Noise)
     }
-    $probe = New-Spec 'ListBlobs' 'GET' '' ('restype=container&comp=list&maxresults=1&prefix=' + [Uri]::EscapeDataString($Prefix)) $null
-    $probe.House = $true
-    $first = Invoke-Blob $probe
-    if ($first.Status -eq 404) { throw ('Container {0} was not found in {1}. Create it, or name another with -Container.' -f $Container, $StorageAccount) }
-    if ($first.Status -eq 401 -or $first.Status -eq 403) { throw (Get-AccessHint $first).Replace('may not write', 'may not read') }
-    if (-not (Test-Ok $first)) { throw ('The storage account answered {0} {1}.' -f $first.Status, $first.Code) }
 
     $Analyzers = @(Find-Analyzers)
     $script:Analyzer = Select-Capture $Analyzers
-    Write-Field 'Storage account' $AcctText
-    Write-Field 'Resource group' $ResourceGroup
-    Write-Field 'Subscription' $SubscriptionId
-    Write-Field 'Container' $Container
-    if ($KeepFiles) { Write-Field 'Test folder' ($Prefix + '   (created now and kept: -KeepFiles)') }
-    else { Write-Field 'Test folder' ($Prefix + '   (created now, deleted at the end)') }
-    Write-Field 'Sign-in' $SignIn
-    Write-Field 'User agent' $UserAgent
+    if ($UseAzure) {
+        Write-Field 'Storage account' $AcctText
+        Write-Field 'Resource group' $ResourceGroup
+        Write-Field 'Subscription' $SubscriptionId
+        Write-Field 'Container' $Container
+        if ($KeepFiles) { Write-Field 'Test folder' ($Prefix + '   (created now and kept: -KeepFiles)') }
+        else { Write-Field 'Test folder' ($Prefix + '   (created now, deleted at the end)') }
+        Write-Field 'Sign-in' $SignIn
+        Write-Field 'User agent' $UserAgent
+    }
+    if ($UseOnPrem) {
+        Write-Field 'On-premises' ($Path + '   (' + $Target + ')')
+        if ($KeepFiles) { Write-Field 'Test folder' ($OpRoot + '   (created now and kept: -KeepFiles)') }
+        else { Write-Field 'Test folder' ($OpRoot + '   (created now, deleted at the end)') }
+        if ($ReadCache -eq 'Bypass') { Write-Field 'Reads' 'unbuffered: from the storage, not from the Windows file cache (-ReadCache Use to read through it)' }
+        else { Write-Field 'Reads' 'through the Windows file cache, like an application that re-reads files (-ReadCache Use)' }
+        Write-Field 'Windows user' ($env:USERDOMAIN + '\' + $env:USERNAME + ' (needs write access to the folder)')
+    }
     Write-Field 'Sub-tests' ((@($Steps | ForEach-Object { $_.Title }) -join ', ') + ' (' + $Steps.Count + ')')
-    Write-Field 'Documents' ('{0} documents and 2 drawings of 9 MiB; about {1} uploaded and {2} downloaded' -f $Documents, (Format-Size $EstUp), (Format-Size $EstDown))
+    if ($UseAzure) { Write-Field 'Documents' ('{0} documents and 2 drawings of 9 MiB; about {1} uploaded and {2} downloaded' -f $Documents, (Format-Size $EstUp), (Format-Size $EstDown)) }
+    else { Write-Field 'Documents' ('{0} documents and 2 drawings of 9 MiB; about {1} written and {2} read' -f $Documents, (Format-Size $EstUp), (Format-Size $EstDown)) }
     if ($FromSettings.Count) { Write-Field 'From settings' (($FromSettings -join ', ') + ' (' + $SettingsFile + ')') }
     if ($script:Analyzer) {
         $cap = $script:Analyzer.Capture
-        Write-Field 'Analyzer' ('{0}/ - capture running on {1}, {2} sub-test(s) ticked' -f $script:Analyzer.Url, $cap.accountName, @($cap.subTests | Where-Object { $_ }).Count)
+        $on = [string]$cap.accountName
+        if ([string]$cap.storage -eq 'onprem') { $on = [string]$cap.onpremPath } elseif ([string]$cap.storage -eq 'both') { $on = [string]$cap.accountName + ' and ' + [string]$cap.onpremPath }
+        Write-Field 'Analyzer' ('{0}/ - capture running on {1}, {2} sub-test(s) ticked' -f $script:Analyzer.Url, $on, @($cap.subTests | Where-Object { $_ }).Count)
     }
     elseif ($Analyzers.Count -and $Force) { Write-Field 'Analyzer' ((@($Analyzers | ForEach-Object { $_.Url + '/' }) -join ', ') + ' - no capture running (with -Force the simulator does not wait for one)') }
     elseif ($Analyzers.Count) { Write-Field 'Analyzer' ((@($Analyzers | ForEach-Object { $_.Url + '/' }) -join ', ') + ' - no capture running yet: the simulator waits for one') }
@@ -965,15 +1457,25 @@ try {
         catch { throw 'This session cannot ask for confirmation: add -Force to start without asking.' }
         if ($choice -ne 0) { Write-Host '  Stopped: nothing was written.'; return }
     }
+    if ($UseOnPrem) {
+        $null = [IO.Directory]::CreateDirectory($OpRoot)
+        $script:OpCreated = $true
+    }
 
-    # The documents the selected sub-tests need, uploaded before the capture (as set-up) when Bulk upload is left out.
+    # The documents the selected sub-tests need, written before the capture (as set-up) when Bulk upload is left out.
     if (-not (Test-Step 'Upload')) {
         Write-Host ('  [{0}] Preparing {1} documents and 2 drawings for the test (set-up, before the capture)' -f (Get-Date -Format 'HH:mm:ss'), $Docs.Count)
-        $script:Written = $true
-        $prep = Invoke-Requests @($Docs | ForEach-Object { $u = New-Upload $_ $Size[$_]; $u.House = $true; $u }) $Parallel 0
-        $okPrep = (Get-OkCount $prep) -eq $Docs.Count
-        foreach ($n in $Large) { if (-not (Test-Ok (Send-Large $n $Size[$n] 1 $true))) { $okPrep = $false } }
-        if (-not $okPrep) { throw 'Could not upload the documents the test needs.' }
+        if ($UseAzure) {
+            $script:Written = $true
+            $prep = Invoke-Requests @($Docs | ForEach-Object { $u = New-Upload $_ $Size[$_]; $u.House = $true; $u }) $Parallel 0
+            $okPrep = (Get-OkCount $prep) -eq $Docs.Count
+            foreach ($n in $Large) { if (-not (Test-Ok (Send-Large $n $Size[$n] 1 $true))) { $okPrep = $false } }
+            if (-not $okPrep) { throw 'Could not upload the documents the test needs.' }
+        }
+        if ($UseOnPrem) {
+            $prepOp = $Fs.Run([AppSimFs.Phase[]]@(Get-OnPremPhases 'UPLOAD'))
+            if ($prepOp.Failed) { throw ('Could not write the documents the test needs in {0}: {1}' -f $OpRoot, ((@($prepOp.Errors.Keys)) -join ', ')) }
+        }
     }
 
     if (-not $script:Analyzer -and $Analyzers.Count -and -not $Force) { $script:Analyzer = Wait-Capture $Analyzers }
@@ -982,19 +1484,24 @@ try {
     Write-Host ''
 
     $TestStart = [DateTime]::UtcNow
-    Send-Analyzer '/api/capture/marker' @{ label = 'Test started'; text = 'Application activity simulator: ' + $Steps.Count + ' sub-test(s), user agent ' + $UserAgent }
+    $startText = 'Application activity simulator: ' + $Steps.Count + ' sub-test(s)'
+    if ($UseAzure) { $startText += ', user agent ' + $UserAgent }
+    if ($UseOnPrem) { $startText += ', on-premises folder ' + $OpRoot }
+    Send-Analyzer '/api/capture/marker' @{ label = 'Test started'; text = $startText }
     for ($i = 0; $i -lt $Steps.Count; $i++) {
         if ($i -gt 0 -and $PauseSeconds -gt 0) { Start-Sleep -Seconds $PauseSeconds }
-        & ('Invoke-' + $Steps[$i].Key + 'Step') $Steps[$i]
+        if ($UseAzure) { & ('Invoke-' + $Steps[$i].Key + 'Step') $Steps[$i] } else { Invoke-OnPremStep $Steps[$i] }
     }
     Send-Analyzer '/api/capture/marker' @{ label = 'Test finished'; text = 'Application activity simulator' }
     $TestEnd = [DateTime]::UtcNow
 
     # The clean-up: after Bulk delete only for what is left; without it, once the capture has stopped.
     $clean = $null
+    $opClean = $null
     if (-not $KeepFiles) {
         if (Test-Step 'Delete') {
-            if (-not $script:AllDeleted -or $Hns -or $Versioning) { $clean = Remove-TestFolder } else { $script:CleanTried = $true }
+            if ($UseAzure) { if (-not $script:AllDeleted -or $Hns -or $Versioning) { $clean = Remove-TestFolder } else { $script:CleanTried = $true } }
+            if ($UseOnPrem) { $opClean = Remove-OnPremFolder }
         }
         else {
             if ($script:Live -and -not $Force) {
@@ -1010,13 +1517,16 @@ try {
                     Start-Sleep -Milliseconds 1500
                 }
             }
-            $clean = Remove-TestFolder
+            if ($UseAzure) { $clean = Remove-TestFolder }
+            if ($UseOnPrem) { $opClean = Remove-OnPremFolder }
         }
     }
 
     # What was done, and what the capture should report.
     $sent = 0; $failed = 0; $up = 0L; $down = 0L
     foreach ($e in $Ops.Values) { $sent += $e.Requests; $failed += $e.Failed; $up += $e.Up; $down += $e.Down }
+    $opOps = 0; $opFailed = 0; $opUp = 0L; $opDown = 0L
+    foreach ($p in $Report) { if ($p.OnPrem) { $opOps += $p.OnPrem.Ops; $opFailed += $p.OnPrem.Failed; $opUp += $p.OnPrem.BytesWritten; $opDown += $p.OnPrem.BytesRead } }
     $lookups = 0
     foreach ($op in 'GetBlobProperties', 'GetBlobMetadata', 'ListBlobs', 'GetContainerProperties') { if ($Ops.Contains($op)) { $lookups += $Ops[$op].Requests } }
     $uploadText = '{0} files saved' -f $Expect.UPLOAD
@@ -1032,31 +1542,58 @@ try {
         LAT      = 'request time p50, p95 and p99 at the storage front end, and the time Azure Storage spent'
         DEL      = '{0} documents deleted (the deletes of renames and snapshots are counted apart)' -f $Expect.DEL
     }
+    $readFrom = 'from the storage'
+    if ($ReadCache -ne 'Bypass') { $readFrom = 'from the storage, less what the Windows file cache served' }
+    $opExpect = @{
+        UPLOAD   = { param($r) '{0} new files and {1} written on the storage; the write latency per I/O' -f $r.Written, (Format-Size $r.BytesWritten) }
+        DOWNLOAD = { param($r) '{0} read {1}; reads per second and the read latency per I/O' -f (Format-Size $r.BytesRead), $readFrom }
+        META     = { param($r) 'listings and property reads, no file data (on a share: SMB metadata requests per second)' }
+        MODIFY   = { param($r) '{0} files changed (a save through a temporary file counts once; attribute changes alone are not counted) and {1} written' -f $r.Saved, (Format-Size $r.BytesWritten) }
+        RENAME   = { param($r) '{0} files renamed' -f $r.Renamed }
+        CONCUR   = { param($r) '{0} new files; the peak of I/Os waiting at once (queue length) and the latency under that load' -f $r.Written }
+        IOPS     = { param($r) 'I/Os per second: peak, average and while busy' }
+        LAT      = { param($r) 'latency per I/O, reads and writes, typical and peak' }
+        DEL      = { param($r) '{0} files deleted' -f $r.Deleted }
+    }
     Write-Host ''
     Write-Host '  What the simulator did, and what the capture should report' -ForegroundColor Cyan
     foreach ($p in $Report) {
         $color = 'Gray'
         if ($p.Failed) { $color = 'Yellow' }
         Write-Host ('  {0,-31} {1}' -f $p.Step.Title, $p.Done) -ForegroundColor $color
-        Write-Host ('  {0,-31} capture: {1}' -f '', $expectText[$p.Step.Code]) -ForegroundColor DarkGray
+        if ($UseAzure) { Write-Host ('  {0,-31} capture: {1}' -f '', $expectText[$p.Step.Code]) -ForegroundColor DarkGray }
+        if ($UseOnPrem -and $p.OnPrem) { Write-Host ('  {0,-31} capture (on-premises): {1}' -f '', (& $opExpect[$p.Step.Code] $p.OnPrem)) -ForegroundColor DarkGray }
+    }
+    if ($UseOnPrem) {
+        Write-Host ''
+        Write-Note 'On-premises file counts come from the folder''s change notifications and match exactly. Bytes and I/Os come from the Windows counters of the whole volume or share, so other programs'' I/O in the same seconds adds to them: test on the volume or share the application uses, not a busy system drive.' DarkGray
     }
     Write-Host ''
-    Write-Field 'Requests' ('{0} sent, {1} failed; {2} uploaded, {3} downloaded' -f $sent, $failed, (Format-Size $up), (Format-Size $down))
-    Write-Field 'By operation' ((@($Ops.GetEnumerator() | Sort-Object { $_.Value.Requests } -Descending | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value.Requests }) -join ', '))
+    if ($UseAzure) {
+        Write-Field 'Requests' ('{0} sent, {1} failed; {2} uploaded, {3} downloaded' -f $sent, $failed, (Format-Size $up), (Format-Size $down))
+        Write-Field 'By operation' ((@($Ops.GetEnumerator() | Sort-Object { $_.Value.Requests } -Descending | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value.Requests }) -join ', '))
+    }
+    if ($UseOnPrem) { Write-Field 'On-premises' ('{0} file operations, {1} failed; {2} written, {3} read' -f $opOps, $opFailed, (Format-Size $opUp), (Format-Size $opDown)) }
     Write-Field 'Window (UTC)' ('{0} to {1}' -f $TestStart.ToString('yyyy-MM-dd HH:mm:ss'), $TestEnd.ToString('HH:mm:ss'))
     if ($clean) {
         $t = 'deleted {0} of {1} blobs left in the test folder' -f $clean.Deleted, $clean.Found
         if ($clean.VersionsLeft) { $t += '; {0} earlier versions remain (your role may not delete versions: a lifecycle rule or the portal can)' -f $clean.VersionsLeft }
         Write-Field 'Clean-up' $t
     }
-    elseif ($KeepFiles) { Write-Field 'Kept' ('{0} in container {1} (-KeepFiles)' -f $Prefix, $Container) }
+    if ($opClean) { Write-Field 'Clean-up' ('removed {0} with the {1} file(s) left in it' -f $OpRoot, $opClean.Found) }
+    if ($KeepFiles -and $UseAzure) { Write-Field 'Kept' ('{0} in container {1} (-KeepFiles)' -f $Prefix, $Container) }
+    if ($KeepFiles -and $UseOnPrem) { Write-Field 'Kept' ('{0} (-KeepFiles)' -f $OpRoot) }
     if ($SoftDelete) { Write-Note ('Blob soft delete keeps deleted blobs for {0} days, as for any delete on this account.' -f $SoftDelete) Gray }
     Write-Host ''
-    if ($script:Stopped) { Write-Note 'The capture has stopped. Azure publishes the request logs 2 to 15 minutes after each request; the analyzer analyses the capture about 3, 7, 13 and 21 minutes after the stop.' Cyan }
+    if (-not $UseAzure) {
+        if ($script:Live) { Write-Note 'Stop the capture in the analyzer: the on-premises figures are complete at once, and the report opens straight away.' Cyan }
+        else { Write-Note 'On-premises storage is recorded live: start a capture of the folder in the analyzer before the simulator, then run it again.' Cyan }
+    }
+    elseif ($script:Stopped) { Write-Note 'The capture has stopped. Azure publishes the request logs 2 to 15 minutes after each request; the analyzer analyses the capture about 3, 7, 13 and 21 minutes after the stop.' Cyan }
     elseif ($script:Live) { Write-Note 'Azure publishes the request logs 2 to 15 minutes after each request. Stop the capture in the analyzer; it analyses it about 3, 7, 13 and 21 minutes later.' Cyan }
     else { Write-Note 'To analyse this test, enter the window above on App-driven tests in the analyzer (a past window) once Azure has published the logs, 2 to 15 minutes after the requests.' Cyan }
-    Write-Note ("To count only the simulator, filter the capture on the user agent '{0}' (its set-up and clean-up use '{1}')." -f $UserAgent.Split(' ')[0].Split('/')[0], $HouseAgent.Split(' ')[0].Split('/')[0]) Cyan
-    if ($failed) { $ExitCode = 1 }
+    if ($UseAzure) { Write-Note ("To count only the simulator, filter the capture on the user agent '{0}' (its set-up and clean-up use '{1}')." -f $UserAgent.Split(' ')[0].Split('/')[0], $HouseAgent.Split(' ')[0].Split('/')[0]) Cyan }
+    if ($failed -or $opFailed) { $ExitCode = 1 }
 }
 catch {
     Write-Host ''
@@ -1064,7 +1601,8 @@ catch {
     $ExitCode = 2
 }
 finally {
-    # Stopped part way (Ctrl+C or an error) after something was written: remove the test folder all the same.
+    # Stopped part way (Ctrl+C or an error) after something was written: remove the test folders all the same.
+    if ($script:OpTask) { try { $null = $script:OpTask.GetAwaiter().GetResult() } catch { } }
     if ($script:Written -and -not $script:CleanTried -and -not $KeepFiles) {
         try {
             Write-Note 'Removing the test documents written so far...' Gray
@@ -1072,6 +1610,13 @@ finally {
             Write-Note ('Deleted {0} of {1} blobs in the test folder.' -f $c2.Deleted, $c2.Found) Gray
         }
         catch { Write-Note ('The clean-up failed: delete the folder {0} in container {1} yourself ({2}).' -f $Prefix, $Container, $_.Exception.Message) Red }
+    }
+    if ($script:OpCreated -and -not $script:OpCleanTried -and -not $KeepFiles) {
+        try {
+            $c3 = Remove-OnPremFolder
+            Write-Note ('Removed {0} ({1} file(s) in it).' -f $OpRoot, $c3.Found) Gray
+        }
+        catch { Write-Note ('The clean-up failed: delete the folder {0} yourself ({1}).' -f $OpRoot, $_.Exception.Message) Red }
     }
     $script:StorageToken = $null
     $script:Sas = $null

@@ -33,7 +33,7 @@ namespace BlobPerfLab
 
     public sealed partial class Engine
     {
-        public const string Version = "1.6.0";
+        public const string Version = "1.7.0";
         public const string ToolName = "Azure Storage Performance Analyzer";
         public static Engine Current;
 
@@ -168,7 +168,7 @@ namespace BlobPerfLab
 
         ApiResponse Route(string m, string path, Dictionary<string, string> q, string body, IDictionary extras)
         {
-            var captured = RouteCapture(m, path, body, extras);
+            var captured = RouteCapture(m, path, q, body, extras);
             if (captured != null) return captured;
             var poc = RoutePoc(m, path, body);
             if (poc != null) return poc;
@@ -179,7 +179,7 @@ namespace BlobPerfLab
             if (path == "/api/settings") return m == "GET" ? Ok(ReadText(Path.Combine(DataRoot, "settings.json")) ?? "{}") : Ok(SaveSettings(body));
             if (m == "GET" && path == "/api/targets") return Ok(TargetsJson());
             if (m == "POST" && path == "/api/targets/azure") return Ok(ConfigureAzure(Body(body), extras));
-            if (m == "POST" && path == "/api/targets/fs") return Ok(ConfigureFs(Body(body)));
+            if (m == "POST" && path == "/api/targets/fs") return Ok(ConfigureFs(Body(body), extras));
             if (m == "POST" && path == "/api/targets/clear") return Ok(ClearTarget(Json.Str(Body(body), "kind", "")));
             if (m == "POST" && path == "/api/targets/test") return Ok(JobJson(TestTarget(Json.Str(Body(body), "kind", "azure"))));
             if (m == "POST" && path == "/api/files/list")
@@ -194,7 +194,7 @@ namespace BlobPerfLab
                 throw new ReadOnlyException("Changing the Storage Analytics logging setting is not available. " + ReadOnly.Notice);
             }
             if (m == "POST" && path == "/api/run/start") return Ok(StartRun(Body(body), Extra(extras, "envJson")));
-            if (m == "GET" && path == "/api/run/status") return Ok(RunStatus(QInt(q, "files", 0), QInt(q, "samples", 0), QInt(q, "log", 0)));
+            if (m == "GET" && path == "/api/run/status") return Ok(RunStatus(QInt(q, "files", 0), QInt(q, "samples", 0), QInt(q, "log", 0), q.ContainsKey("orow") ? QInt(q, "orow", 0) : -1, QInt(q, "ogen", 0)));
             if (m == "POST" && path == "/api/run/cancel") return Ok(CancelRun());
             if (m == "GET" && path == "/api/runs") return Ok(ListRuns());
             if (m == "POST" && path == "/api/tags") return Ok(BulkTags(Body(body)));
@@ -356,16 +356,20 @@ namespace BlobPerfLab
             return TargetsJson();
         }
 
-        string ConfigureFs(Dictionary<string, object> b)
+        string ConfigureFs(Dictionary<string, object> b, IDictionary extras)
         {
             if (IsBusy()) throw new ApiError(409, "A test or recording is in progress.");
             string p = (Json.Str(b, "fsPath", "") ?? "").Trim();
             if (p.Length == 0) throw new ApiError(400, "Enter a folder path (local, mapped drive or UNC share).");
             if (p.IndexOfAny(Path.GetInvalidPathChars()) >= 0) throw new ApiError(400, "The path contains invalid characters.");
+            var info = OnPremInfo.DescribeWithin(p, false, 8000);
+            string detail = Extra(extras, "onpremJson");
+            if (!string.IsNullOrWhiteSpace(detail)) info.detail = new RawJson(detail);
             var t = new TargetInfo();
             t.kind = "fs";
             t.label = Json.Str(b, "label", "On-premises storage");
-            t.fsPath = Path.GetFullPath(p);
+            t.fsPath = info.path;
+            t.fsInfo = info;
             t.configuredUtc = Clock.Iso(DateTime.UtcNow);
             lock (gate) fs = t;
             return TargetsJson();
@@ -703,12 +707,16 @@ namespace BlobPerfLab
             return "{\"cancelled\":true}";
         }
 
-        string RunStatus(int sinceFiles, int sinceSamples, int sinceLog)
+        // sinceRow < 0: the caller did not ask for the on-premises counters (orow), so the recording is left out: it
+        // grows to thousands of rows, and the header, series and unattended polls only need the run's state.
+        string RunStatus(int sinceFiles, int sinceSamples, int sinceLog, int sinceRow, int sinceGen)
         {
             RunContext c;
             lock (gate) c = active;
             var d = new Dictionary<string, object>();
             if (c == null) { d["active"] = false; return Json.Serialize(d); }
+            var mon = c.onprem;
+            if (mon != null && sinceRow >= 0) d["onprem"] = mon.Live(sinceRow, sinceGen, 0);
             d["active"] = !c.finished;
             d["finished"] = c.finished;
             d["runId"] = c.runId;
@@ -774,9 +782,16 @@ namespace BlobPerfLab
             doc["notes"] = c.plan.notes;
             doc["target"] = c.target;
             doc["azure"] = c.azure;
-            doc["plan"] = c.plan.Describe();
+            var planDoc = c.plan.Describe();
+            if (c.target.kind == "fs")
+            {
+                planDoc["fsCache"] = c.plan.fsCache;
+                if (c.fsCacheFallback) planDoc["fsCacheFallback"] = true;
+            }
+            doc["plan"] = planDoc;
             doc["environment"] = new RawJson(string.IsNullOrWhiteSpace(c.envJson) ? "null" : c.envJson);
             doc["probe"] = c.probe;
+            if (c.onprem != null) doc["onprem"] = c.onprem.ToJson();
             var meas = new Dictionary<string, object>();
             meas["clock"] = "System.Diagnostics.Stopwatch (QueryPerformanceCounter); all times are milliseconds since the run anchor and absolute UTC = anchor + offset";
             meas["anchorUtc"] = Clock.Iso(c.clock.Utc0);
@@ -827,6 +842,7 @@ namespace BlobPerfLab
                 td["accountName"] = t.accountName;
                 td["container"] = t.container;
                 td["fsPath"] = t.fsPath;
+                if (t.fsInfo != null) { td["fsKind"] = t.fsInfo.kind; td["fsKindText"] = t.fsInfo.kindText; }
                 td["authMode"] = t.authMode;
                 s["target"] = td;
             }
@@ -896,6 +912,7 @@ namespace BlobPerfLab
                 sb.Append(",\"hasLogs\":").Append(File.Exists(Path.Combine(d, "azure-logs.json")) ? "true" : "false");
                 sb.Append(",\"hasClassicLogs\":").Append(File.Exists(Path.Combine(d, "azure-classic-logs.json")) ? "true" : "false");
                 sb.Append(",\"hasActivity\":").Append(File.Exists(Path.Combine(d, "azure-activity.json")) ? "true" : "false");
+                sb.Append(",\"hasOnprem\":").Append(File.Exists(Path.Combine(d, "onprem.json")) ? "true" : "false");
                 sb.Append(",\"hasReport\":").Append(File.Exists(Path.Combine(d, "report.html")) ? "true" : "false");
                 sb.Append(",\"hasPack\":").Append(File.Exists(Path.Combine(d, "ai-pack.zip")) ? "true" : "false");
                 var notes = ReadNotes(d);
@@ -924,7 +941,7 @@ namespace BlobPerfLab
             sb.Append(",\"runSha256\":").Append(Json.Quote(Hashing.Sha256Hex(bytes)));
             sb.Append(",\"dir\":").Append(Json.Quote(dir));
             sb.Append(",\"run\":").Append(Encoding.UTF8.GetString(bytes));
-            foreach (var part in new[] { "azureMetrics:azure-metrics.json", "azureLogs:azure-logs.json", "classicLogs:azure-classic-logs.json", "notes:notes.json", "azureResource:azure-resource.json", "azureActivity:azure-activity.json" })
+            foreach (var part in new[] { "azureMetrics:azure-metrics.json", "azureLogs:azure-logs.json", "classicLogs:azure-classic-logs.json", "notes:notes.json", "azureResource:azure-resource.json", "azureActivity:azure-activity.json", "onprem:onprem.json" })
             {
                 var kv = part.Split(':');
                 string text = ReadText(Path.Combine(dir, kv[1]));
@@ -1759,11 +1776,11 @@ namespace BlobPerfLab
                 runs.Append(",\"runSha256\":").Append(Json.Quote(Hashing.Sha256Hex(bytes)));
                 // Base64 of gzip keeps large ledgers (IOPS runs) small enough to e-mail; the report un-gzips and re-checks the SHA-256 of the original bytes.
                 runs.Append(",\"runGzB64\":\"").Append(Convert.ToBase64String(Gzip(bytes))).Append('"');
-                foreach (var part in new[] { "azureMetrics:azure-metrics.json", "azureLogs:azure-logs.json", "classicLogs:azure-classic-logs.json", "notes:notes.json", "azureResource:azure-resource.json", "azureActivity:azure-activity.json" })
+                foreach (var part in new[] { "azureMetrics:azure-metrics.json", "azureLogs:azure-logs.json", "classicLogs:azure-classic-logs.json", "notes:notes.json", "azureResource:azure-resource.json", "azureActivity:azure-activity.json", "onprem:onprem.json" })
                 {
                     var kv = part.Split(':');
                     string text = ReadText(Path.Combine(dir, kv[1]));
-                    if ((kv[0] == "azureLogs" || kv[0] == "classicLogs" || kv[0] == "azureActivity") && !string.IsNullOrWhiteSpace(text))
+                    if ((kv[0] == "azureLogs" || kv[0] == "classicLogs" || kv[0] == "azureActivity" || kv[0] == "onprem") && !string.IsNullOrWhiteSpace(text))
                         runs.Append(",\"").Append(kv[0]).Append("GzB64\":\"").Append(Convert.ToBase64String(Gzip(new UTF8Encoding(false).GetBytes(text)))).Append('"');
                     else
                         runs.Append(",\"").Append(kv[0]).Append("\":").Append(ScriptSafeJson(text));
@@ -1789,7 +1806,7 @@ namespace BlobPerfLab
             var css = new StringBuilder();
             foreach (var f in new[] { "css/report.css" }) css.Append(File.ReadAllText(Path.Combine(WebRoot, f), Encoding.UTF8)).Append('\n');
             var js = new StringBuilder();
-            var jsFiles = new List<string> { "js/util.js", "js/icons.js", "js/charts.js", "js/commands.js", "js/report.js", "js/capture.js", "js/readiness.js" };
+            var jsFiles = new List<string> { "js/util.js", "js/icons.js", "js/charts.js", "js/commands.js", "js/report.js", "js/capture.js", "js/onprem.js", "js/readiness.js" };
             if (kind == "scorecard") jsFiles.Add("js/poc.js");
             foreach (var f in jsFiles) js.Append(File.ReadAllText(Path.Combine(WebRoot, f), Encoding.UTF8)).Append('\n');
             js.Append(EmbeddedIcons());

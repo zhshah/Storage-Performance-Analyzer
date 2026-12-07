@@ -147,6 +147,11 @@ namespace BlobPerfLab
     public sealed class CaptureSession
     {
         public string runId, name, testCase, account, resourceId, workspaceId, operatorName, clientLocation, customer, application, notes, envJson;
+        public string storage = "azure";   // azure | onprem | both: what the capture records
+        public string onpremPath;
+        public bool watchFiles = true;
+        public OnPremInfo onpremInfo;
+        public OnPremMonitor onprem;       // Windows counters and file events of the on-premises folder while the capture runs
         public CaptureFilter filter;
         public RunClock clock;
         public ProbeResult probe;
@@ -190,14 +195,15 @@ namespace BlobPerfLab
         const int ExistLookbackDays = 7;
         const int LiveExistLookbackHours = 24;
 
-        ApiResponse RouteCapture(string m, string path, string body, IDictionary extras)
+        ApiResponse RouteCapture(string m, string path, Dictionary<string, string> q, string body, IDictionary extras)
         {
-            if (m == "POST" && path == "/api/capture/start") return Ok(StartCapture(Body(body), Extra(extras, "envJson")));
+            if (m == "POST" && path == "/api/capture/start") return Ok(StartCapture(Body(body), Extra(extras, "envJson"), Extra(extras, "onpremJson")));
             if (m == "POST" && path == "/api/capture/create") return Ok(CreateCapture(Body(body), Extra(extras, "envJson")));
             if (m == "POST" && path == "/api/capture/marker") return Ok(CaptureMarker(Body(body)));
             if (m == "POST" && path == "/api/capture/planned") return Ok(CapturePlanned(Body(body)));
             if (m == "POST" && path == "/api/capture/live") return Ok(JobJson(CaptureLiveJob(Body(body), Extra(extras, "armToken"), Extra(extras, "laToken"))));
             if (m == "GET" && path == "/api/capture/status") return Ok(CaptureStatus());
+            if (m == "GET" && path == "/api/capture/onprem") return Ok(CaptureOnprem(QInt(q, "orow", 0), QInt(q, "ogen", 0), QInt(q, "ev", 0)));
             if (m == "POST" && path == "/api/capture/stop") return Ok(StopCapture(true));
             if (m == "POST" && path == "/api/capture/discard") return Ok(StopCapture(false));
             if (m == "POST" && path == "/api/azure/activity-scan") return Ok(JobJson(ActivityScanJob(Body(body), Extra(extras, "laToken"))));
@@ -210,8 +216,19 @@ namespace BlobPerfLab
         CaptureSession NewCapture(Dictionary<string, object> b, string envJson)
         {
             var s = new CaptureSession();
+            string storage = (Json.Str(b, "storage", "azure") ?? "azure").Trim().ToLowerInvariant();
+            s.storage = storage == "onprem" || storage == "both" ? storage : "azure";
             s.account = (Json.Str(b, "accountName", "") ?? "").Trim().ToLowerInvariant();
-            if (!AccountNameRx.IsMatch(s.account)) throw new ApiError(400, "Enter the name of the storage account the application uses.");
+            if (s.storage == "onprem") s.account = "";
+            else if (!AccountNameRx.IsMatch(s.account)) throw new ApiError(400, "Enter the name of the storage account the application uses.");
+            if (s.storage != "azure")
+            {
+                string op = (Json.Str(b, "onpremPath", "") ?? "").Trim();
+                if (op.Length == 0) throw new ApiError(400, @"Enter the folder the application works in: a local folder (D:\Data), a mapped drive or a share (\\server\share\folder).");
+                if (op.IndexOfAny(Path.GetInvalidPathChars()) >= 0) throw new ApiError(400, "The folder path contains invalid characters.");
+                s.onpremPath = op;
+                s.watchFiles = Json.Bool(b, "watchFiles", true);
+            }
             string rid = (Json.Str(b, "resourceId", "") ?? "").Trim();
             var m = AccountIdRx.Match(rid);
             s.resourceId = m.Success && string.Equals(m.Groups[1].Value, s.account, StringComparison.OrdinalIgnoreCase) ? rid : null;
@@ -318,22 +335,57 @@ namespace BlobPerfLab
             return DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-cap" + tc + "-" + Guid.NewGuid().ToString("N").Substring(0, 4);
         }
 
-        string StartCapture(Dictionary<string, object> b, string envJson)
+        string StartCapture(Dictionary<string, object> b, string envJson, string onpremJson)
         {
             var s = NewCapture(b, envJson);
             lock (gate) { if (capture != null) throw new ApiError(409, "A capture is already running. Stop it first."); }
+            if (s.storage != "azure")
+            {
+                var info = OnPremInfo.DescribeWithin(s.onpremPath, true, 15000);
+                var exists = Task.Run(() => Directory.Exists(info.path));
+                if (!exists.Wait(10000)) throw new ApiError(400, "The folder " + info.path + " did not answer within 10 s.");
+                if (!exists.Result) throw new ApiError(400, "The folder " + info.path + " does not exist, or " + Environment.UserDomainName + "\\" + Environment.UserName + " cannot open it.");
+                if (!string.IsNullOrWhiteSpace(onpremJson)) info.detail = new RawJson(onpremJson);
+                s.onpremInfo = info;
+            }
             s.outboundSeq0 = Outbound.Seq;
             s.outbound0 = Outbound.Totals();
             s.probe = Probe.ClockOnly();
             s.clock = new RunClock();
             s.runId = CaptureRunId(s.testCase);
+            if (s.onpremInfo != null)
+            {
+                s.onprem = new OnPremMonitor(s.onpremInfo, s.clock, 1000, s.watchFiles);
+                s.onprem.Start();
+            }
             lock (gate)
             {
-                if (capture != null) throw new ApiError(409, "A capture is already running. Stop it first.");
-                capture = s;
-                Outbound.Detail = true;
+                if (capture == null)
+                {
+                    capture = s;
+                    Outbound.Detail = true;
+                    s = null;
+                }
+            }
+            if (s != null)
+            {
+                if (s.onprem != null) s.onprem.Stop();
+                throw new ApiError(409, "A capture is already running. Stop it first.");
             }
             return CaptureStatus();
+        }
+
+        // The on-premises side of the running capture: counter rows and file events since the caller's last call.
+        string CaptureOnprem(int sinceRow, int sinceGen, long sinceEvent)
+        {
+            CaptureSession s;
+            lock (gate) s = capture;
+            if (s == null) return "{\"active\":false}";
+            if (s.onprem == null) return "{\"active\":true,\"onprem\":false}";
+            var d = s.onprem.Live(sinceRow, sinceGen, sinceEvent);
+            d["active"] = true;
+            d["elapsedMs"] = s.clock.Ms();
+            return Json.Serialize(d);
         }
 
         string CaptureMarker(Dictionary<string, object> b)
@@ -374,7 +426,15 @@ namespace BlobPerfLab
             d["name"] = s.name;
             d["testCase"] = s.testCase;
             d["subTests"] = s.subTests;
+            d["storage"] = s.storage;
             d["accountName"] = s.account;
+            if (s.onpremInfo != null)
+            {
+                d["onpremPath"] = s.onpremInfo.path;
+                d["onpremKind"] = s.onpremInfo.kind;
+                d["onpremKindText"] = s.onpremInfo.kindText;
+                d["watchFiles"] = s.watchFiles;
+            }
             d["workspaceId"] = s.workspaceId;
             d["resourceId"] = s.resourceId;
             d["filter"] = s.filter.ToDict();
@@ -402,6 +462,7 @@ namespace BlobPerfLab
             CaptureSession s;
             lock (gate) { s = capture; capture = null; Outbound.Detail = false; }
             if (s == null) throw new ApiError(409, "No capture is running.");
+            if (s.onprem != null) s.onprem.Stop();
             if (!save) return "{\"discarded\":true}";
             double ms = s.clock.Ms();
             DateTime from = AzureTime(s, s.clock.Utc0), to = AzureTime(s, s.clock.UtcAt(ms));
@@ -419,6 +480,7 @@ namespace BlobPerfLab
         string CreateCapture(Dictionary<string, object> b, string envJson)
         {
             var s = NewCapture(b, envJson);
+            if (s.storage != "azure") throw new ApiError(400, "On-premises storage is recorded while a capture runs (Windows keeps no history of its counters), so a past window can only be analyzed for Azure. Start a live capture instead.");
             DateTime from, to;
             try { from = ParseUtc(Json.Str(b, "fromUtc", "")); to = ParseUtc(Json.Str(b, "toUtc", "")); }
             catch (FormatException) { throw new ApiError(400, "Enter the start and the end of the time window."); }
@@ -437,10 +499,42 @@ namespace BlobPerfLab
             ReadOnly.LocalWrite(dir);
             Directory.CreateDirectory(dir);
             var target = new Dictionary<string, object>();
-            target["kind"] = "azure";
-            target["label"] = "Azure Blob Storage (observed)";
-            target["accountName"] = s.account;
-            target["container"] = s.filter.container.Length > 0 ? s.filter.container : null;
+            if (s.storage == "onprem")
+            {
+                target["kind"] = "fs";
+                target["label"] = "On-premises storage (observed)";
+                target["fsPath"] = s.onpremInfo != null ? s.onpremInfo.path : s.onpremPath;
+                if (s.onpremInfo != null) { target["fsKind"] = s.onpremInfo.kind; target["fsKindText"] = s.onpremInfo.kindText; }
+            }
+            else
+            {
+                target["kind"] = "azure";
+                target["label"] = "Azure Blob Storage (observed)";
+                target["accountName"] = s.account;
+                target["container"] = s.filter.container.Length > 0 ? s.filter.container : null;
+            }
+            Dictionary<string, object> onpremDoc = null, onpremBrief = null;
+            if (s.onprem != null)
+            {
+                onpremDoc = s.onprem.ToJson();
+                onpremBrief = new Dictionary<string, object>();
+                onpremBrief["path"] = s.onpremInfo.path;
+                onpremBrief["kind"] = s.onpremInfo.kind;
+                onpremBrief["kindText"] = s.onpremInfo.kindText;
+                onpremBrief["server"] = s.onpremInfo.server;
+                onpremBrief["share"] = s.onpremInfo.share;
+                onpremBrief["fileSystem"] = s.onpremInfo.fileSystem;
+                onpremBrief["watchFiles"] = s.watchFiles;
+                onpremBrief["counters"] = s.onprem.Counters().Count;
+                var fd = onpremDoc.ContainsKey("files") ? onpremDoc["files"] as Dictionary<string, object> : null;
+                if (fd != null)
+                {
+                    var ft = new Dictionary<string, object>();
+                    foreach (var k in new[] { "created", "changed", "renamed", "deleted", "temporary", "overflow", "status" }) if (fd.ContainsKey(k)) ft[k] = fd[k];
+                    onpremBrief["files"] = ft;
+                }
+                onpremBrief["saved"] = "onprem.json";
+            }
             var az = new Dictionary<string, object>();
             if (s.resourceId != null) az["resourceId"] = s.resourceId;
             if (s.workspaceId != null) az["workspaceId"] = s.workspaceId;
@@ -472,6 +566,8 @@ namespace BlobPerfLab
             d["clientLocation"] = s.clientLocation;
             d["notes"] = s.notes;
             d["target"] = target;
+            d["storage"] = s.storage;
+            if (onpremBrief != null) d["onprem"] = onpremBrief;
             d["azure"] = az.Count > 0 ? az : null;
             d["window"] = win;
             d["filter"] = s.filter.ToDict();
@@ -486,6 +582,7 @@ namespace BlobPerfLab
             string json = Json.Serialize(d);
             byte[] bytes = new UTF8Encoding(false).GetBytes(json);
             File.WriteAllBytes(Path.Combine(dir, "run.json"), bytes);
+            if (onpremDoc != null) File.WriteAllText(Path.Combine(dir, "onprem.json"), Json.Serialize(onpremDoc), new UTF8Encoding(false));
 
             var sm = new Dictionary<string, object>();
             foreach (var k in new[] { "runId", "kind", "name", "testCase", "mode", "status", "startUtc", "endUtc", "customer", "application", "operator", "clientLocation" }) sm[k] = d[k];
@@ -493,6 +590,8 @@ namespace BlobPerfLab
             sm["windowEndUtc"] = d["endUtc"];
             sm["subTests"] = d["subTests"];
             sm["source"] = source;
+            sm["storage"] = s.storage;
+            if (onpremBrief != null) sm["onprem"] = onpremBrief;
             sm["filterText"] = s.filter.Describe();
             sm["markers"] = s.markers.Count;
             sm["azure"] = d["azure"];
@@ -1145,6 +1244,7 @@ namespace BlobPerfLab
             CaptureSession s;
             lock (gate) s = capture;
             if (s == null) throw new ApiError(409, "No capture is running.");
+            if (s.storage == "onprem") throw new ApiError(400, "This capture records on-premises storage only; there is no Azure activity to query.");
             lock (s.sync) { if (s.liveJob != null && s.liveJob.status == "running") return s.liveJob; }
             string ws = s.workspaceId;
             if (ws == null)

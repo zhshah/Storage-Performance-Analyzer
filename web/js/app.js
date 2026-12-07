@@ -54,7 +54,7 @@
   const RUN_DEFAULTS = {
     type: 'BULK', target: 'azure', concurrency: 4, iterations: 1, pauseSec: 0, align: true, warmup: true, verify: true,
     retries: 3, timeoutSec: 300, rangeThresholdMiB: 0, rangeMiB: 8, rangeParallel: 4, singleFile: '',
-    objectKiB: 4, opsCount: 200, durationSec: 30, iopsConcurrency: 16, name: '', notes: '',
+    objectKiB: 4, opsCount: 200, durationSec: 30, iopsConcurrency: 16, name: '', notes: '', fsCache: 'bypass',
     scaleLevels: '1, 2, 4, 8, 16, 32', iopsLevels: '1, 4, 16, 32, 64', repeat: 1, repeatEvery: 15,
     vus: [{ role: 'download', concurrency: 1 }, { role: 'download', concurrency: 1 }, { role: 'large', concurrency: 1 }]
   };
@@ -1127,10 +1127,10 @@
     view.appendChild(h('div', { class: 'hero' },
       h('div', { class: 'eyebrow' }, 'Storage performance proof of concept'),
       h('h1', null, s.project || 'Azure Blob Storage performance evaluation'),
-      h('p', null, 'Measure how fast data comes from Azure Blob Storage to the on-premises network, capture what your own application does on the storage account during a test, read what Azure Monitor recorded, and compare with the existing on-premises storage - with evidence a third party can verify. Read-only: the tool never creates, changes or deletes anything in Azure or on-premises.'),
+      h('p', null, 'Measure how fast data comes from Azure Blob Storage and from today\'s on-premises storage (a local disk, an SMB share or NAS, or an NFS mount), capture what your own application does on either, read what Azure Monitor and Windows recorded, and compare - with evidence a third party can verify. Read-only: the tool never creates, changes or deletes anything in Azure or on-premises.'),
       h('div', { class: 'hero-chips' },
         h('span', { class: 'hero-chip' }, h('i', { class: 'dot ' + (az ? 'ok' : '') }), ico('storage-account', 16), az ? 'Azure: ' + az.accountName + ' / ' + az.container : 'Azure target not configured'),
-        h('span', { class: 'hero-chip' }, h('i', { class: 'dot ' + (fs ? 'ok' : '') }), ico('file-share', 16), fs ? 'On-prem: ' + fs.fsPath : 'On-prem target optional'),
+        h('span', { class: 'hero-chip' }, h('i', { class: 'dot ' + (fs ? 'ok' : '') }), ico('file-share', 16), fs ? 'On-prem: ' + (fs.fsInfo && fs.fsInfo.kindText ? fs.fsInfo.kindText + ' ' : '') + fs.fsPath : 'On-premises target not configured'),
         h('span', { class: 'hero-chip' }, h('i', { class: 'dot ' + (S.azure && S.azure.cliSignedIn && !S.azure.tokenError ? 'ok' : 'warn') }), ico('entra-users', 16), S.azure && S.azure.cliSignedIn ? (S.azure.tokenError ? 'Azure sign-in expired: ' + S.azure.user : 'Signed in: ' + S.azure.user) : 'Azure sign-in optional (needed to fetch evidence)'),
         h('span', { class: 'hero-chip' }, ico('report', 16), runs.length + ' saved run(s)'))));
     const step = function (n, href, title, text, status, iconName) {
@@ -1141,10 +1141,10 @@
     const pocStatus = stepsDone().poc ? tag('signed off', 'ok') : S.poc ? tag(pocLinkedCases + ' of ' + pocCases.length + ' cases with evidence', pocLinkedCases ? 'ok' : '') : tag('optional');
     view.appendChild(h('div', { class: 'steps' },
       step('1', '#/setup', 'Check Azure monitoring', 'See what Azure records for the account, and get the commands your Azure team runs to turn on request logs.', stepsDone().setup ? tag('in place', 'ok') : s.workspaceCustomerId ? tag('workspace set', 'ok') : tag('to do', 'warn'), 'monitor'),
-      step('2', '#/targets', 'Connect storage targets', 'Azure Blob container (key, SAS or Entra ID, read access is enough) and optionally an on-premises path for a baseline.', az ? tag('Azure ready', 'ok') : tag('to do', 'warn'), 'storage-account'),
-      step('3', '#/data', 'Choose what to read', 'Pick blobs that are already in the container, and files on the on-premises share for the baseline.', S.sel.files.size || S.sel.blobs.size ? tag((S.sel.files.size + S.sel.blobs.size) + ' selected', 'ok') : tag('none selected'), 'files'),
-      step('4', '#/run', 'Run tool-driven tests', 'The tool reads the chosen files: bulk retrieval, concurrent users, throughput, latency and IOPS, plus sweeps that find the best parallelism. Run them on Azure and on the on-premises target to compare.', tag(toolRuns.length + ' run(s)', toolRuns.length ? 'ok' : ''), 'run'),
-      step('5', '#/capture', appTestsTitle(), 'Your application makes the requests: tick the sub-tests (bulk upload, bulk download, bulk modify, bulk rename, bulk delete, concurrent operations, IOPS, response time, listing) and the tool captures the window from Azure\'s own records, one result per sub-test and per document operation. The recorder times user actions.', tag(caps.length + ' capture(s) \u00b7 ' + recs.length + ' session(s)', caps.length || recs.length ? 'ok' : ''), 'recorder'),
+      step('2', '#/targets', 'Connect storage targets', 'An Azure Blob container (key, SAS or Entra ID, read access is enough) and/or an on-premises folder: a local disk, an SMB share or NAS, or an NFS mount.', az || S.targets.fs ? tag((az ? 'Azure' : '') + (az && S.targets.fs ? ' + ' : '') + (S.targets.fs ? 'on-premises' : '') + ' ready', 'ok') : tag('to do', 'warn'), 'storage-account'),
+      step('3', '#/data', 'Choose what to read', 'Pick blobs that are already in the container and/or files on the on-premises storage.', S.sel.files.size || S.sel.blobs.size ? tag((S.sel.files.size + S.sel.blobs.size) + ' selected', 'ok') : tag('none selected'), 'files'),
+      step('4', '#/run', 'Run tool-driven tests', 'The tool reads the chosen files: bulk retrieval, concurrent users, throughput, latency and IOPS, plus sweeps that find the best parallelism. Run them on Azure, on the on-premises storage (with its Windows performance counters), or on both one after the other to compare.', tag(toolRuns.length + ' run(s)', toolRuns.length ? 'ok' : ''), 'run'),
+      step('5', '#/capture', appTestsTitle(), 'Your application makes the requests, on Azure, on on-premises storage or both: tick the sub-tests (bulk upload, bulk download, bulk modify, bulk rename, bulk delete, concurrent operations, IOPS, response time, listing) and the tool captures the window from Azure\'s own records and from the Windows counters and file events of the on-premises folder, one result per sub-test. The recorder times user actions.', tag(caps.length + ' capture(s) \u00b7 ' + recs.length + ' session(s)', caps.length || recs.length ? 'ok' : ''), 'recorder'),
       step('6', '#/results', 'Evidence, reports, comparison', 'Attach Azure Monitor and log evidence, export HTML/PDF reports and AI analysis packs, compare with on-premises storage and test whether a difference is real, present a report full screen.', tag(withEvidence + ' with Azure evidence', withEvidence ? 'ok' : ''), 'report'),
       step('7', '#/poc', 'PoC scorecard and sign-off', 'List the acceptance test cases with their criteria, link the runs that prove each one, and export one scorecard with the evidence inside and a sign-off table.', pocStatus, 'goal')));
     const path = function (iconName, title, text, steps, items) {
@@ -1828,7 +1828,7 @@
     const live = routeLive();
     await loadTargets();
     if (!live()) return;
-    view.appendChild(pageHead('Step 2', 'Storage targets', 'Connect the Azure Blob container the tool-driven tests read from and, only if you want to compare with today\'s storage, an on-premises folder or share. App-driven tests (step 5) need neither: they only read Azure Monitor. Read access is enough: the tool never writes to either. Secrets stay in the memory of the PowerShell process and are never written to disk or reports.', null, 'storage-account'));
+    view.appendChild(pageHead('Step 2', 'Storage targets', 'Connect what the tool-driven tests read: an Azure Blob container, an on-premises folder (a local disk, an SMB share or NAS, or an NFS mount), or both to compare them. The same tests run against either; for on-premises storage the tool also records the Windows performance counters of the storage during each test, as Performance Monitor would. App-driven tests (step 5) need no target. Read access is enough: the tool never writes to either. Secrets stay in the memory of the PowerShell process and are never written to disk or reports.', null, 'storage-account'));
     const grid = h('div', { class: 'grid g2' });
     view.appendChild(grid);
     grid.appendChild(azureTargetCard());
@@ -1885,10 +1885,12 @@
     const card = h('div', { class: 'card' });
     const probeHost = h('div', { class: 'mt' });
     const pathInput = inp(f.fsPath, function (v) { f.fsPath = v; }, { placeholder: '\\\\fileserver\\share\\perftest  or  E:\\PerfTest' });
-    card.appendChild(h('div', { class: 'card-h' }, h('div', { class: 'card-h-ico' }, h('span', { class: 'tx-ico onprem' }, ico('file-share', 24)), h('div', null, h('h2', null, 'On-premises storage (baseline)'), h('p', { class: 'sub' }, 'Optional: only to compare Azure with the storage used today. Run the same test type here and on Azure, then compare the two runs in Results & reports. Leave it empty if you only test Azure. The tool only reads files here: it never writes, changes or deletes anything.'))), cur ? tag('configured', 'ok') : tag('optional')));
+    const info = cur && cur.fsInfo;
+    card.appendChild(h('div', { class: 'card-h' }, h('div', { class: 'card-h-ico' }, h('span', { class: 'tx-ico onprem' }, ico('file-share', 24)), h('div', null, h('h2', null, 'On-premises storage'), h('p', { class: 'sub' }, 'A local disk, an SMB share or NAS (\\\\server\\share), or an NFS mount: the storage the application uses today. It is tested like Azure, with the same tests, and during each test the tool records the Windows performance counters of the storage (latency, queue length, IOPS, throughput, busy time: what Performance Monitor shows). Use it on its own, or next to Azure to compare. The tool only reads files here: it never writes, changes or deletes anything.'))), cur ? tag(info && info.kindText ? info.kindText : 'configured', 'ok') : tag('not configured')));
     card.appendChild(h('div', { class: 'form' },
-      field('Folder path', h('div', { style: { display: 'flex', gap: '8px' } }, pathInput, btn('Browse', { icon: 'folder', onclick: function () { return pickFolder(f.fsPath, function (p) { f.fsPath = p; pathInput.value = p; }); } })), 'Choose the files to read on the Test files page (Local / on-premises files). Nothing is created or deleted here.'),
+      field('Folder path', h('div', { style: { display: 'flex', gap: '8px' } }, pathInput, btn('Browse', { icon: 'folder', onclick: function () { return pickFolder(f.fsPath, function (p) { f.fsPath = p; pathInput.value = p; }); } })), 'Choose the files to read on the Test files page (On-premises files). For counters that match the application, run the tool on the application server.'),
       field('Label', inp(f.label, function (v) { f.label = v; }))));
+    if (info) card.appendChild(R.kv(R.op.identity(info, null).filter(function (r) { return r[0] !== 'Folder'; }).slice(0, 8)));
     card.appendChild(h('div', { class: 'actions mt' },
       btn('Save and test access', { cls: 'primary', icon: 'check', onclick: async function () {
         S.targets = await api('POST', '/api/targets/fs', f);
@@ -1896,8 +1898,9 @@
         renderNavStatus();
         await testTarget('fs', probeHost);
       } }),
+      cur ? btn('Test again', { icon: 'refresh', onclick: function () { return testTarget('fs', probeHost); } }) : null,
       cur ? btn('Clear', { cls: 'ghost', onclick: async function () { S.targets = await api('POST', '/api/targets/clear', { kind: 'fs' }); S.probe.fs = null; route(); } }) : null));
-    card.appendChild(R.note('Shared storage caveat: arrays and file servers usually serve other workloads at the same time, so results are indicative of what this client experiences during the test window. Files read moments earlier can be served from cache; the first iteration of a run is the closest to a cold read.', 'info'));
+    card.appendChild(R.note('Reads bypass the Windows file cache by default, so they come from the storage itself (a cache in the array or file server can still answer). Shared storage serves other workloads at the same time: the counters show the whole volume or share, so results describe what this computer experienced during the test window.', 'info'));
     if (S.probe.fs) probeHost.appendChild(probeView(S.probe.fs));
     card.appendChild(probeHost);
     return card;
@@ -1906,7 +1909,7 @@
   async function testTarget(kind, host) {
     PL.clear(host);
     host.appendChild(h('div', { class: 'progress indet' }, h('div')));
-    host.appendChild(h('p', { class: 'small muted' }, 'Probing DNS, TCP, TLS, HTTP round trips, clock offset and read access (nothing is written)...'));
+    host.appendChild(h('p', { class: 'small muted' }, kind === 'fs' ? 'Reading what the folder is, the network path to its server, the Windows counters available for it and read access (nothing is written)...' : 'Probing DNS, TCP, TLS, HTTP round trips, clock offset and read access (nothing is written)...'));
     try {
       const r = await api('POST', '/api/targets/test', { kind: kind });
       const res = await waitJob(r.jobId);
@@ -1921,12 +1924,18 @@
   function probeView(p) {
     const tcp = PL.dist(p.tcpMs || []), http = PL.dist(p.httpMs || []);
     const box = h('div', { class: 'stack' });
+    if (p.fsInfo) {
+      box.appendChild(R.kv(R.op.identity(p.fsInfo, p)));
+      const cs = p.fsCounters || [];
+      if (cs.length) box.appendChild(h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Windows counters'), h('th', null, 'Available'), h('th', null, 'Instance'), h('th', null, 'Detail'))),
+        h('tbody', null, cs.map(function (c) { return h('tr', null, h('td', null, c.set), h('td', null, c.ok ? tag('yes', 'ok') : tag('no', c.set === 'SMB Client Shares' ? 'warn' : 'bad')), h('td', { class: 'mono small' }, c.instance || ''), h('td', { class: 'small muted' }, c.note || (c.counters ? c.counters + ' counter(s)' : ''))); })))));
+    }
     box.appendChild(R.kv([
-      ['Target', p.target],
+      p.fsInfo ? null : ['Target', p.target],
       p.addresses && p.addresses.length ? ['Resolves to', p.addresses.join(', ') + (p.addressClass ? ' (' + p.addressClass + ')' : '')] : null,
       p.proxy ? ['Proxy', p.proxy] : null,
-      p.fsKind ? ['Volume', p.fsKind + (p.fsFreeBytes >= 0 ? ' \u00b7 ' + PL.bytes(p.fsFreeBytes) + ' free' : '')] : null,
-      tcp ? ['TCP connect', PL.ms(tcp.min) + ' best \u00b7 ' + PL.ms(tcp.p50) + ' median (port ' + p.port + ')'] : null,
+      p.fsKind && !p.fsInfo ? ['Volume', p.fsKind + (p.fsFreeBytes >= 0 ? ' \u00b7 ' + PL.bytes(p.fsFreeBytes) + ' free' : '')] : null,
+      tcp && !p.fsInfo ? ['TCP connect', PL.ms(tcp.min) + ' best \u00b7 ' + PL.ms(tcp.p50) + ' median (port ' + p.port + ')'] : null,
       p.tlsMs >= 0 ? ['TLS', PL.ms(p.tlsMs) + ' \u00b7 ' + R.tlsLabel(p.tlsProtocol) + ' \u00b7 ' + (p.tlsCipher || '')] : null,
       http ? ['HTTP round trip', PL.ms(http.min) + ' best \u00b7 ' + PL.ms(http.p50) + ' median \u00b7 ' + PL.ms(http.p95) + ' p95'] : null,
       p.clockUncertaintyMs >= 0 || p.ntpError ? ['Clock vs UTC', R.clockText(p)] : null,
@@ -1969,9 +1978,9 @@
 
   // =================================================================== Test files
   PAGES.data = async function () {
-    view.appendChild(pageHead('Step 3', 'Test files', 'Choose what the tests read: blobs that are already in the Azure container and, for the on-premises baseline, files on the share. The tool only reads them; nothing is uploaded, created or deleted.', null, 'files'));
+    view.appendChild(pageHead('Step 3', 'Test files', 'Choose what the tests read: blobs that are already in the Azure container and/or files on the on-premises storage (a local disk, a share or a mount). The tool only reads them; nothing is uploaded, created or deleted.', null, 'files'));
     const tabs = h('div', { class: 'tabs' });
-    [['blobs', 'Blobs in Azure', 'blob'], ['local', 'On-premises files (baseline)', 'computer']].forEach(function (t) {
+    [['blobs', 'Blobs in Azure', 'blob'], ['local', 'On-premises files', 'computer']].forEach(function (t) {
       tabs.appendChild(h('button', { type: 'button', class: 'tab' + (S.dataTab === t[0] ? ' active' : ''), onclick: function () { S.dataTab = t[0]; route(); } }, ico(t[2], 16), t[1]));
     });
     view.appendChild(tabs);
@@ -2132,7 +2141,7 @@
         items.length ? h('button', { type: 'button', class: 'btn ghost sm mt', onclick: function () { clear(); route(); } }, 'Clear selection') : null);
     };
     basketEl.appendChild(h('h2', null, 'Selected for testing'));
-    basketEl.appendChild(part('On-premises files (read for the baseline)', Array.from(S.sel.files.values()), function () { S.sel.files.clear(); }, 'Tick files under "On-premises files" to compare with the on-premises storage.'));
+    basketEl.appendChild(part('On-premises files', Array.from(S.sel.files.values()), function () { S.sel.files.clear(); }, 'Tick files under "On-premises files" to test the on-premises storage.'));
     basketEl.appendChild(h('hr', { class: 'sep' }));
     basketEl.appendChild(part('Blobs in Azure (read by the tests)', Array.from(S.sel.blobs.values()), function () { S.sel.blobs.clear(); }, 'List the container in "Blobs in Azure".'));
     basketEl.appendChild(h('a', { class: 'btn primary mt', href: '#/run', style: { width: '100%' } }, icon('play'), 'Configure a test'));
@@ -2168,10 +2177,18 @@
     else if (type === 'IOPSCALE') rf.durationSec = 15;
   }
 
-  // Read-only: every test reads the selected blobs (or, for the on-premises baseline, the selected files on the share).
+  // Read-only: every test reads the selected blobs (or, on-premises, the selected files on the storage). "Both" builds
+  // the same test for each target: on-premises first (the baseline), then Azure.
   function buildPlan() {
     const rf = S.rf;
-    const isFs = rf.target === 'fs';
+    if (rf.target !== 'both') return buildPlanFor(rf.target === 'fs' ? 'fs' : 'azure');
+    const op = buildPlanFor('fs'), az = buildPlanFor('azure');
+    const err = !S.targets.fs ? 'Connect the on-premises storage on the Storage targets page.' : !S.targets.azure ? 'Connect the Azure container on the Storage targets page.' : op.err || az.err;
+    return { plan: az.plan, pair: [op.plan, az.plan], err: err, levels: az.levels, sweep: az.sweep };
+  }
+  function buildPlanFor(kind) {
+    const rf = S.rf;
+    const isFs = kind === 'fs', both = rf.target === 'both';
     const src = isFs ? Array.from(S.sel.files.values()) : Array.from(S.sel.blobs.values());
     const down = function (b) { return isFs ? { op: 'download', path: b.path, size: b.size, name: b.name } : { op: 'download', blob: b.name, size: b.size, name: short(b.name) }; };
     const total = function (list) { return PL.bytes(PL.sum(list, function (f) { return f.size || 0; })); };
@@ -2209,13 +2226,14 @@
     if (swd && levels.length < 2) err = err || 'Enter at least two different settings to compare, separated by commas (for example 1, 2, 4, 8).';
     const t = TYPES.find(function (x) { return x.id === rf.type; }) || TYPES[0];
     const plan = {
-      name: rf.name || (t.title + (isFs ? ' (on-prem)' : '') + (swd && levels.length ? ' - ' + levels.join(', ') + ' ' + swd.unit : '') + (label ? ' - ' + label : '')), testCase: t.tc, description: t.text, target: rf.target, mode: mode,
+      name: (rf.name ? rf.name + (both ? (isFs ? ' (on-prem)' : ' (Azure)') : '') : '') || (t.title + (isFs ? ' (on-prem)' : both ? ' (Azure)' : '') + (swd && levels.length ? ' - ' + levels.join(', ') + ' ' + swd.unit : '') + (label ? ' - ' + label : '')), testCase: t.tc, description: t.text, target: kind, mode: mode,
       vus: vus, iterations: swd ? levels.length : rf.iterations, pauseSec: rf.pauseSec, align: rf.align, warmup: rf.warmup,
       rangeThresholdMiB: rf.rangeThresholdMiB, rangeMiB: rf.rangeMiB, rangeParallel: rf.rangeParallel, retries: rf.retries,
       timeoutSec: rf.timeoutSec, verify: rf.verify, durationSec: rf.durationSec, objectKiB: rf.objectKiB, concurrency: rf.iopsConcurrency,
       opsCount: rf.opsCount, operator: rf.operator, clientLocation: rf.clientLocation, notes: rf.notes, customer: S.settings.customer || '',
       azureResourceId: isFs ? '' : resourceId(S.targets.azure && S.targets.azure.accountName), workspaceId: isFs ? '' : (S.settings.workspaceCustomerId || '')
     };
+    if (isFs) plan.fsCache = rf.fsCache === 'use' ? 'use' : 'bypass';
     if (swd) { plan.sweep = swd.sweep; plan.sweepValues = levels; }
     Object.assign(plan, planExtras());
     return { plan: plan, err: err, levels: levels, sweep: swd };
@@ -2224,8 +2242,9 @@
   function renderRunForm() {
     const rf = S.rf;
     PL.clear(view);
-    view.appendChild(pageHead('Step 4', 'Run a test', 'Pick a test, a target and the parameters. Every test only reads: blobs already in the container, or files on the on-premises share, into memory. Every request is timed and logged with its own client request ID; each iteration starts on a UTC minute boundary so it is easy to find in Azure Monitor\'s 1-minute data, and the report reconciles every request with Azure Monitor and the storage logs.', null, 'run'));
+    view.appendChild(pageHead('Step 4', 'Run a test', 'Pick a test, a target and the parameters. Every test only reads: blobs already in the container, or files on the on-premises storage, into memory. Every request is timed and logged with its own client request ID; on Azure each iteration starts on a UTC minute boundary so it is easy to find in Azure Monitor\'s 1-minute data, and on-premises the tool records the Windows performance counters of the storage while the test runs. "Both" runs the same test on the on-premises storage and then on Azure, and compares them.', null, 'run'));
     if (S.series) view.appendChild(seriesBar());
+    if (S.pair) view.appendChild(pairBar());
     const grid = h('div', { class: 'grid g-side' });
     view.appendChild(grid);
     const left = h('div', { class: 'stack' }), right = h('div', { class: 'stack' });
@@ -2237,8 +2256,8 @@
     };
 
     left.appendChild(h('div', { class: 'card' }, h('div', { class: 'card-h' }, h('div', null, h('h2', null, 'Test type'), h('p', { class: 'sub' }, 'Bulk retrieval and concurrent users cover the usual document workloads; the others give the throughput, latency and IOPS figures to compare with on-premises storage. Advanced tests repeat one read workload at several settings and recommend the best one.')),
-      h('div', { class: 'seg' }, [['azure', 'Azure Blob', 'storage-account'], ['fs', 'On-premises (file share)', 'file-share']].map(function (o) {
-        return h('button', { type: 'button', class: rf.target === o[0] ? 'active' : '', onclick: function () { rf.target = o[0]; rerender(); } }, ico(o[2], 16), o[1]);
+      h('div', { class: 'seg' }, [['azure', 'Azure Blob', 'storage-account'], ['fs', 'On-premises', 'file-share'], ['both', 'Both: compare', 'transfer']].map(function (o) {
+        return h('button', { type: 'button', class: rf.target === o[0] ? 'active' : '', 'data-target': o[0], onclick: function () { rf.target = o[0]; rerender(); } }, ico(o[2], 16), o[1]);
       }))),
       h('div', { class: 'types-h' }, h('b', null, 'Standard tests'), h('span', null, 'one read workload, measured as it runs')),
       h('div', { class: 'types' }, TYPES.filter(function (t) { return !t.adv; }).map(typeButton)),
@@ -2246,13 +2265,19 @@
       h('div', { class: 'types adv' }, TYPES.filter(function (t) { return t.adv; }).map(typeButton))));
 
     const scope = h('div', { class: 'card' }, h('h2', null, 'Scope'));
-    const isFs = rf.target === 'fs';
-    const src = isFs ? Array.from(S.sel.files.values()) : Array.from(S.sel.blobs.values());
-    const tgt = isFs ? S.targets.fs : S.targets.azure;
-    if (!tgt) scope.appendChild(R.note('The ' + (isFs ? 'on-premises' : 'Azure') + ' target is not configured. Go to Storage targets (step 2).', 'warn'));
-    else scope.appendChild(h('p', { class: 'small muted' }, 'Target: ', h('b', null, isFs ? tgt.fsPath : tgt.accountName + ' / ' + tgt.container), isFs ? '' : ' (' + tgt.authMode + ')'));
-    scope.appendChild(h('div', { class: 'mt' }, h('b', null, src.length + ' ' + (isFs ? 'file(s)' : 'blob(s)') + ' selected to read'), ' \u00b7 ' + PL.bytes(PL.sum(src, function (x) { return x.size || 0; })), ' \u00b7 ', h('a', { href: '#/data' }, 'change selection')));
-    if (isFs) scope.appendChild(h('p', { class: 'small muted' }, 'For the on-premises baseline, select files that already exist on the share (Test files > On-premises files). They are only read.'));
+    const both = rf.target === 'both', isFs = rf.target === 'fs';
+    const kinds = both ? ['fs', 'azure'] : [isFs ? 'fs' : 'azure'];
+    const files = Array.from(S.sel.files.values()), blobs = Array.from(S.sel.blobs.values());
+    const src = isFs ? files : both ? (files.length <= blobs.length ? files : blobs) : blobs;
+    const tgt = both ? (S.targets.fs && S.targets.azure) : isFs ? S.targets.fs : S.targets.azure;
+    kinds.forEach(function (k) {
+      const t = k === 'fs' ? S.targets.fs : S.targets.azure, list = k === 'fs' ? files : blobs;
+      if (!t) scope.appendChild(R.note('The ' + (k === 'fs' ? 'on-premises' : 'Azure') + ' target is not configured. Go to Storage targets (step 2).', 'warn'));
+      else scope.appendChild(h('p', { class: 'small muted' }, (both ? (k === 'fs' ? '1. On-premises: ' : '2. Azure: ') : 'Target: '), h('b', null, k === 'fs' ? t.fsPath : t.accountName + ' / ' + t.container), k === 'fs' ? (t.fsInfo && t.fsInfo.kindText ? ' (' + t.fsInfo.kindText + ')' : '') : ' (' + t.authMode + ')'));
+      scope.appendChild(h('div', { class: both ? '' : 'mt' }, h('b', null, list.length + ' ' + (k === 'fs' ? 'file(s)' : 'blob(s)') + ' selected to read'), ' \u00b7 ' + PL.bytes(PL.sum(list, function (x) { return x.size || 0; })), ' \u00b7 ', h('a', { href: '#/data' }, 'change selection')));
+    });
+    if (both) scope.appendChild(h('p', { class: 'small muted mt' }, 'Both: the same test runs on the on-premises storage first (the baseline), then on Azure, each with its own selection. The two runs are tagged together and the comparison report opens from the bar at the top. Select comparable files on both sides, ideally the same documents.'));
+    else if (isFs) scope.appendChild(h('p', { class: 'small muted' }, 'Select files that already exist on the storage (Test files > On-premises files). They are only read; the Windows performance counters of the storage are recorded while the test runs.'));
     if (rf.type === 'SINGLE' && src.length) scope.appendChild(field('File', sel(src.map(function (x) { return [x.path || x.name, x.name ? short(x.name) + ' (' + PL.bytes(x.size) + ')' : x.path]; }), rf.singleFile, function (v) { rf.singleFile = v; }), null, 'mt'));
     if (rf.type === 'MULTI') {
       scope.appendChild(h('p', { class: 'small muted' }, 'Each user works through its own list one download at a time (like a person), and all users run at the same time. The selected ' + (isFs ? 'files' : 'blobs') + ' are shared out between the "Downloads" users; a "Large document" user reads the largest selected one.'));
@@ -2310,12 +2335,15 @@
       field(isSweep ? 'Pause between settings (s)' : 'Pause between iterations (s)', num(rf.pauseSec, function (v) { rf.pauseSec = v; }, 0, 3600)),
       field('Retries per request', num(rf.retries, function (v) { rf.retries = v; }, 0, 10), 'Exponential back-off; 0 = raw'),
       field('Request timeout (s)', num(rf.timeoutSec, function (v) { rf.timeoutSec = v; }, 5, 7200))));
-    params.appendChild(R.note(isFs ? 'Read-only: files are read into memory and discarded. Nothing is written, changed or deleted on the share or on this computer.' : 'Read-only: blobs are downloaded into memory, hashed and discarded. Nothing is saved on this computer, and nothing is written, changed or deleted in Azure.', 'info'));
+    params.appendChild(R.note(both ? 'Read-only: files and blobs are read into memory and discarded. Nothing is written, changed or deleted on the on-premises storage, in Azure or on this computer.' : isFs ? 'Read-only: files are read into memory and discarded. Nothing is written, changed or deleted on the storage or on this computer.' : 'Read-only: blobs are downloaded into memory, hashed and discarded. Nothing is saved on this computer, and nothing is written, changed or deleted in Azure.', 'info'));
+    if (isFs || both) params.appendChild(h('div', { class: 'form cols2 mt' },
+      field('Windows file cache (on-premises reads)', sel([['bypass', 'Bypass: every read comes from the storage (recommended)'], ['use', 'Use: warm cache, like an application re-reading files']], rf.fsCache || 'bypass', function (v) { rf.fsCache = v; }),
+        'Unbuffered reads skip the Windows file cache, as Azure has no cache on this computer: the result is the storage\'s, in every iteration. "Use" shows what re-reading the same files feels like.')));
     params.appendChild(h('div', { class: 'grid g2 mt' },
       chk('Align each iteration to a UTC minute boundary', rf.align, function (v) { rf.align = v; }, isSweep ? 'Off by default for sweeps: each setting would wait for the next minute (up to 60 s each)' : 'Starts at hh:mm:00 UTC so iterations are easy to separate in 1-minute metrics (waits up to 60 s)'),
       chk('Warm up connections before measuring', rf.warmup, function (v) { rf.warmup = v; }, 'TCP/TLS set-up happens before the window, like a running application server'),
       chk('Verify integrity (SHA-256)', rf.verify, function (v) { rf.verify = v; }, 'Every download is hashed and compared with the blob\'s sha256 metadata, when it has one')));
-    if (!isFs) params.appendChild(h('details', { class: 'adv mt' }, h('summary', null, 'Advanced download settings'),
+    if (!isFs) params.appendChild(h('details', { class: 'adv mt' }, h('summary', null, 'Advanced download settings' + (both ? ' (Azure)' : '')),
       h('div', { class: 'form cols3' },
         field('Ranged download above (MiB)', num(rf.rangeThresholdMiB, function (v) { rf.rangeThresholdMiB = v; }, 0, 100000), '0 = one stream per file'),
         field('Range size (MiB)', num(rf.rangeMiB, function (v) { rf.rangeMiB = v; }, 1, 1024)),
@@ -2338,41 +2366,48 @@
       const vus = res.plan.vus || [];
       const tt = targetsText();
       startCard.appendChild(R.kv([
+        res.pair ? ['Targets', 'on-premises storage first, then Azure (two runs, tagged together)'] : null,
         ['Test', (TYPES.find(function (x) { return x.tc === res.plan.testCase; }) || { title: res.plan.testCase }).title + ' \u00b7 ' + res.plan.mode + (res.sweep ? ' \u00b7 sweep' : '')],
         ['Settings tested', res.sweep ? (res.levels.length ? res.levels.join(', ') + ' ' + res.sweep.unit : '-') : null],
-        ['Transfers', res.plan.mode === 'files' ? PL.int(PL.sum(vus, function (v) { return v.items.length; }) * res.plan.iterations) : '-'],
+        ['Transfers', res.plan.mode === 'files' ? (res.pair ? res.pair.map(function (p) { return PL.int(PL.sum(p.vus || [], function (v) { return v.items.length; }) * p.iterations) + (p.target === 'fs' ? ' on-premises' : ' Azure'); }).join(' + ') : PL.int(PL.sum(vus, function (v) { return v.items.length; }) * res.plan.iterations)) : '-'],
         ['Users', vus.length ? vus.map(function (v) { return v.name + ': ' + v.items.length + (res.sweep && res.sweep.sweep === 'concurrency' ? ' files' : ' x ' + v.concurrency + ' parallel'); }).join('; ') : '-'],
         ['Iterations', res.plan.iterations + (res.plan.align ? ', minute-aligned' : '')],
-        ['Measurement', res.plan.mode === 'iops' ? 'about ' + PL.dur(res.plan.iterations * (Number(res.plan.durationSec) || 0) * 1000) + ' plus set-up' : null]
-      ]));
+        ['Measurement', res.plan.mode === 'iops' ? 'about ' + PL.dur((res.pair ? 2 : 1) * res.plan.iterations * (Number(res.plan.durationSec) || 0) * 1000) + ' plus set-up' : null]
+      ].filter(Boolean)));
       startCard.appendChild(h('div', { class: 'target-box' + (tt ? '' : ' empty') },
         h('div', { class: 'target-box-h' }, h('b', null, 'Acceptance targets'), h('button', { type: 'button', class: 'btn ghost sm', onclick: function () { openSettings('planning'); } }, tt ? 'Edit' : 'Add')),
         h('div', { class: 'small' + (tt ? '' : ' muted') }, tt || 'None set. Add them to get Pass / Fail in the report.')));
-      const runs = function () { return Math.max(1, Math.min(96, Math.round(Number(rf.repeat) || 1))); };
-      const startLabel = function () { return runs() > 1 ? 'Start ' + runs() + ' runs' : 'Start test'; };
+      const runs = function () { return res.pair ? 1 : Math.max(1, Math.min(96, Math.round(Number(rf.repeat) || 1))); };
+      const startLabel = function () { return res.pair ? 'Start both runs' : runs() > 1 ? 'Start ' + runs() + ' runs' : 'Start test'; };
       const every = field('Every (minutes)', inp(rf.repeatEvery || 15, function (v) { rf.repeatEvery = v; }, { type: 'number', min: 1, max: 1440 }), 'From the start of one run to the start of the next');
       const go = btn(startLabel(), { cls: 'primary lg mt', icon: 'play', disabled: !!res.err || !tgt, onclick: startRun });
       const sync = function () { every.hidden = runs() < 2; go.lastChild.textContent = startLabel(); };
-      startCard.appendChild(h('div', { class: 'form cols2 repeat-row' },
+      if (!res.pair) startCard.appendChild(h('div', { class: 'form cols2 repeat-row' },
         field('Repeat (runs)', inp(rf.repeat || 1, function (v) { rf.repeat = v; sync(); }, { type: 'number', min: 1, max: 96 }), 'The same test up to 96 times, tagged together; keep this page open'), every));
+      else startCard.appendChild(h('p', { class: 'small muted' }, 'Keep this page open: the Azure run starts when the on-premises run has finished.'));
       startCard.appendChild(go);
       sync();
     };
     drawStart();
     left.addEventListener('input', function () { clearTimeout(S._rfT); S._rfT = setTimeout(function () { if (startCard.isConnected) drawStart(); }, 150); });
     left.addEventListener('change', function () { if (startCard.isConnected) drawStart(); });
-    if (!isFs && tgt) right.appendChild(evidenceCard(tgt.accountName));
+    if (!isFs && S.targets.azure) right.appendChild(evidenceCard(S.targets.azure.accountName));
     right.appendChild(startCard);
   }
 
   async function startRun() {
     const pre = buildPlan();
     if (pre.err) throw new Error(pre.err);
-    const az = S.rf.target === 'azure' ? S.targets.azure : null;
+    const az = S.rf.target === 'azure' || S.rf.target === 'both' ? S.targets.azure : null;
     if (az && !(await evidenceGate(az.accountName))) return;
     // Built again: the check may have corrected the resource IDs the run records.
     const res = buildPlan();
     settingsSave({ operator: S.rf.operator, clientLocation: S.rf.clientLocation });
+    if (res.pair) {
+      if ((S.series && !S.series.over) || (S.pair && !S.pair.over)) throw new Error('A series or a comparison is already running: stop it first.');
+      pairStart(res.pair, az ? az.accountName : '');
+      return;
+    }
     const n = Math.max(1, Math.min(96, Math.round(Number(S.rf.repeat) || 1)));
     if (n > 1) {
       if (S.series && !S.series.over) throw new Error('A series of tests is already running: stop it first.');
@@ -2479,6 +2514,7 @@
   function savePlanDialog(done) {
     const res = buildPlan();
     if (res.err) throw new Error(res.err);
+    if (res.pair) throw new Error('A plan reads one target: choose Azure Blob or On-premises to save it (save one plan for each, to repeat a comparison).');
     modal(function (box, close) {
       const v = { name: S.rf.name || res.plan.name };
       box.appendChild(h('h2', null, 'Save this test as a plan'));
@@ -2591,9 +2627,67 @@
   }
   function seriesBarUpdate() { const el = document.getElementById('series-bar'); if (el) el.replaceWith(seriesBar()); }
 
+  // Both targets: the same test on the on-premises storage (the baseline), then on Azure, tagged together; the comparison
+  // report opens from the bar when both have finished. Runs in this browser tab, like a series.
+  function pairStart(plans, account) {
+    const d = new Date(), pad = function (x) { return ('0' + x).slice(-2); };
+    S.pair = { plans: plans, idx: 0, runIds: [], tag: 'compare-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()), account: account, busy: false, over: false, pending: null };
+    if (!S.pairTimer) S.pairTimer = setInterval(pairTick, 2000);
+    toast('On-premises run first, then Azure (tag ' + S.pair.tag + ')', 'ok');
+    pairTick();
+  }
+  async function pairTick() {
+    const X = S.pair;
+    if (!X || X.over || X.busy) return;
+    X.busy = true;
+    try {
+      const st = await api('GET', '/api/run/status?files=0&samples=0&log=0');
+      if (st.active) return;
+      if (X.pending) {
+        try { await api('POST', '/api/tags', { ids: [X.pending], add: X.tag }); } catch (e) { }
+        // A cancelled or failed first run leaves nothing to compare with.
+        if (st.runId === X.pending && st.finished && st.status !== 'completed') { X.stopped = true; X.error = 'the ' + (X.idx === 1 ? 'on-premises' : 'Azure') + ' run ' + st.status; }
+        X.pending = null;
+      }
+      if (X.stopped || X.idx >= X.plans.length) {
+        X.over = true;
+        toast(X.runIds.length === 2 && !X.stopped ? 'Both runs finished: open the comparison from the bar' : 'Comparison stopped after ' + X.runIds.length + ' of 2 runs' + (X.error ? ': ' + X.error : ''), X.stopped ? 'warn' : 'ok', 9000);
+        loadRuns().catch(function () { });
+        return;
+      }
+      const plan = X.plans[X.idx];
+      const r = await api('POST', '/api/run/start', plan);
+      X.idx++;
+      X.runIds.push(r.runId);
+      X.pending = r.runId;
+      if (plan.target === 'azure' && X.account) collectQueue(r.runId, X.account);
+      S.live = { runId: r.runId, nextFiles: 0, nextSamples: 0, nextLog: 0, files: [], samples: [], log: [], dismissed: false };
+      if (S.page === 'run') route();
+    } catch (e) {
+      X.over = true; X.error = e.message;
+      toast('Comparison stopped: ' + e.message, 'bad', 12000);
+    } finally { X.busy = false; pairBarUpdate(); }
+  }
+  function pairBar() {
+    const X = S.pair;
+    const bar = h('div', { class: 'series-bar', id: 'pair-bar' });
+    if (!X) return bar;
+    const names = ['on-premises', 'Azure'];
+    bar.appendChild(h('span', null, ico('transfer', 16)));
+    const done = X.over && X.runIds.length === 2 && !X.stopped && !X.error;
+    const label = done ? 'Both runs finished' : X.over ? 'Comparison stopped' : X.stopped ? 'Comparison stopping (the current run finishes)' : 'Comparing on-premises and Azure';
+    bar.appendChild(h('span', { class: 'grow' }, h('b', null, label), ': ' + (X.over ? X.runIds.length + ' of 2 runs' : 'run ' + Math.max(1, X.idx) + ' of 2 (' + names[Math.max(0, X.idx - 1)] + ')') + ' \u00b7 tag ' + X.tag + (X.error ? ' \u00b7 ' + X.error : '')));
+    if (done) bar.appendChild(btn('Open the comparison', { cls: 'sm primary', icon: 'report', onclick: function () { location.hash = '#/results/compare:' + X.runIds.join(','); } }));
+    if (!X.over && !X.stopped) bar.appendChild(btn('Stop', { cls: 'sm ghost', title: 'The second run does not start; a run in progress finishes', onclick: function () { X.stopped = true; pairBarUpdate(); } }));
+    else if (X.over) bar.appendChild(btn('Dismiss', { cls: 'sm ghost', onclick: function () { S.pair = null; pairBarUpdate(); } }));
+    return bar;
+  }
+  function pairBarUpdate() { const el = document.getElementById('pair-bar'); if (el) el.replaceWith(pairBar()); }
+
   function renderLive(first) {
     PL.clear(view);
     if (S.series) view.appendChild(seriesBar());
+    if (S.pair) view.appendChild(pairBar());
     if (!S.live || S.live.runId !== first.runId) S.live = { runId: first.runId, nextFiles: 0, nextSamples: 0, nextLog: 0, files: [], samples: [], log: [], dismissed: false };
     const L = S.live;
     const head = h('div', { class: 'page-h' });
@@ -2612,6 +2706,17 @@
     const chartBox = h('div', { class: 'rpt-chart' });
     const inflightBox = h('div', { class: 'rpt-chart' });
     view.appendChild(h('div', { class: 'grid g2 mt' }, h('div', { class: 'card' }, h('h3', null, 'Throughput (MiB/s, 1-second window)'), h('div', { class: 'rpt' }, chartBox)), h('div', { class: 'card' }, h('h3', null, 'Requests in flight'), h('div', { class: 'rpt' }, inflightBox))));
+    // On-premises target: the Windows performance counters of the storage, as the run goes.
+    let OPM = null, opTiles = null, opThr = null, opLat = null, opNote = null;
+    if (first.targetKind === 'fs') {
+      // A fresh model: the first status carries every row recorded so far.
+      L.op = R.op.liveModel();
+      OPM = L.op;
+      opTiles = h('div', { class: 'live-tiles' }); opThr = h('div', { class: 'rpt-chart' }); opLat = h('div', { class: 'rpt-chart' }); opNote = h('p', { class: 'small muted' });
+      view.appendChild(h('div', { class: 'card mt op-live' }, h('h3', { class: 'h-ico' }, ico('file-share', 18), 'On-premises storage: what Windows measures'),
+        h('p', { class: 'small muted' }, 'The performance counters of the storage (as Performance Monitor shows them), every 0.5 s: what the storage did while the test read from it. The green line is what the test read; the storage lines count every program\'s I/O on the volume or share.'),
+        opTiles, h('div', { class: 'grid g2 mt' }, h('div', { class: 'rpt' }, opThr), h('div', { class: 'rpt' }, opLat)), opNote));
+    }
     const filesBody = h('tbody');
     const consoleEl = h('div', { class: 'console' });
     view.appendChild(h('div', { class: 'grid g2 mt' },
@@ -2620,6 +2725,7 @@
     let lastChart = 0;
     const update = function (st) {
       L.status = st;
+      if (OPM && st.onprem) OPM.add(st.onprem);
       (st.files || []).forEach(function (f) { L.files.push(f); });
       (st.samples || []).forEach(function (x) { L.samples.push(x); });
       (st.log || []).forEach(function (x) { L.log.push(x); });
@@ -2663,6 +2769,12 @@
           { name: 'Download / read', color: '#12805a', points: R.rateSeries(smp, ['down'], 1000), area: true }
         ].filter(function (s) { return s.points.some(function (p) { return p[1] > 0.0001; }); }), bands: bands, height: 220, y: { format: R.fmtAuto }, empty: 'Waiting for data...' });
         PLC.line(inflightBox, { series: [{ name: 'In flight', color: '#5b4bb7', points: smp.map(function (x) { return [x.t, x.inflight]; }), area: true }], bands: bands, height: 220, y: { integer: true, format: function (v) { return PL.int(v); } }, empty: 'Waiting for data...' });
+        if (OPM) {
+          PL.clear(opTiles);
+          R.op.liveTiles(OPM).forEach(function (x) { opTiles.appendChild(h('div', { class: 'live-tile' + (x[3] ? ' ' + x[3] : '') }, h('span', { class: 'lbl' }, x[0]), h('b', null, x[1]), h('span', { class: 'small muted' }, x[2]))); });
+          R.op.liveCharts(opThr, opLat, OPM, { bands: bands, tool: R.rateSeries(smp, ['down'], 1000) });
+          opNote.textContent = (OPM.notes || []).concat(OPM.error ? [OPM.error] : []).join(' ');
+        }
       }
       PL.clear(filesBody);
       L.files.slice(-14).reverse().forEach(function (f) {
@@ -2687,7 +2799,7 @@
       if (S.page !== 'run' || polling) return;
       polling = true;
       try {
-        const st = await api('GET', '/api/run/status?files=' + L.nextFiles + '&samples=' + L.nextSamples + '&log=' + L.nextLog);
+        const st = await api('GET', '/api/run/status?files=' + L.nextFiles + '&samples=' + L.nextSamples + '&log=' + L.nextLog + (OPM ? '&' + OPM.query() : ''));
         if (st.runId !== L.runId) { route(); return; }
         update(st);
         if (st.finished) { clearTimers(); toast('Test ' + st.status + ': ' + st.runId, st.status === 'completed' ? 'ok' : 'warn'); loadRuns().catch(function () { }); }
@@ -2712,6 +2824,7 @@
     return {
       name: '', subTests: R.CAP_SUBS.slice(), planned: {}, operator: s.operator || '', clientLocation: s.capLocation || '', notes: '',
       account: s.account || (S.targets.azure && S.targets.azure.accountName) || '', mode: 'live', from: '', to: '',
+      storage: s.capStorage === 'onprem' || s.capStorage === 'both' ? s.capStorage : 'azure', onpremPath: s.capOnpremPath || (S.targets.fs && S.targets.fs.fsPath) || '', watchFiles: s.capWatchFiles !== false,
       filter: { ips: Array.isArray(f.ips) ? f.ips.join(', ') : (f.ips || ''), userAgent: f.userAgent || '', identity: f.identity || '', authType: f.authType || '', container: f.container || '', prefix: f.prefix || '', excludeTool: f.excludeTool !== false, excludeAzure: f.excludeAzure !== false }
     };
   }
@@ -2721,7 +2834,10 @@
     F.subTests = R.capSubTests(run);
     F.planned = Object.assign({}, run.planned || {});
     F.account = (run.target && run.target.accountName) || F.account;
-    F.mode = 'window';
+    F.storage = run.storage === 'onprem' || run.storage === 'both' ? run.storage : 'azure';
+    if (run.onprem && run.onprem.path) { F.onpremPath = run.onprem.path; F.watchFiles = run.onprem.watchFiles !== false; }
+    // On-premises storage is recorded live (Windows keeps no history of its counters): the same window cannot be read again.
+    F.mode = F.storage === 'azure' ? 'window' : 'live';
     F.from = PL.toZonedInput(Date.parse(run.startUtc));
     F.to = PL.toZonedInput(Math.ceil(Date.parse(run.endUtc) / 1000) * 1000);
     F.filter = { ips: (f.ips || []).join(', '), userAgent: f.userAgent || '', identity: f.identity || '', authType: f.authType || '', container: f.container || '', prefix: f.prefix || '', excludeTool: f.excludeTool !== false, excludeAzure: f.excludeAzure === true };
@@ -2732,24 +2848,27 @@
   }
   function capAccount(F) { return String(F.account || '').trim().toLowerCase(); }
   function capBody(F) {
-    const acct = capAccount(F), subs = F.subTests || [], planned = {};
+    const acct = F.storage === 'onprem' ? '' : capAccount(F), subs = F.subTests || [], planned = {};
     subs.forEach(function (k) { const v = Math.floor(Number((F.planned || {})[k])); if (R.TC_CAP[k].plan && v > 0) planned[k] = Math.min(v, 1000000); });
     return {
-      name: F.name || (R.capSubTitle(subs) + ' - app-driven test'), testCase: subs.length === 1 ? subs[0] : 'MIX', subTests: subs, planned: planned, accountName: acct, resourceId: resourceId(acct), workspaceId: S.settings.workspaceCustomerId || '',
+      name: F.name || (R.capSubTitle(subs) + ' - app-driven test'), testCase: subs.length === 1 ? subs[0] : 'MIX', subTests: subs, planned: planned, accountName: acct, resourceId: acct ? resourceId(acct) : '', workspaceId: acct ? S.settings.workspaceCustomerId || '' : '',
+      storage: F.storage || 'azure', onpremPath: F.storage === 'azure' ? '' : String(F.onpremPath || '').trim(), watchFiles: F.watchFiles !== false,
       filter: capFilter(F), operator: F.operator, clientLocation: F.clientLocation, notes: F.notes, customer: S.settings.customer || '', application: appName(), plan: planExtras()
     };
   }
   async function capGate(F) {
-    const acct = capAccount(F);
+    const acct = capAccount(F), azure = F.storage !== 'onprem';
     if (!(F.subTests || []).length) throw new Error('Tick at least one sub-test: what the application does in this window.');
-    if (!/^[a-z0-9]{3,24}$/.test(acct)) throw new Error('Enter the name of the storage account the application uses.');
+    if (azure && !/^[a-z0-9]{3,24}$/.test(acct)) throw new Error('Enter the name of the storage account the application uses.');
+    if (F.storage !== 'azure' && !String(F.onpremPath || '').trim()) throw new Error('Enter the folder the application works in on the on-premises storage: a local folder, a mapped drive or a share (\\\\server\\share\\folder).');
+    if (!azure) return true;
     const problems = [];
     if (!signedIn()) problems.push('You are not signed in to Azure on this computer: the capture is saved, but it can only be analysed after you sign in (az login).');
     if (!S.settings.workspaceCustomerId) problems.push('No Log Analytics workspace is known yet: Azure monitoring set-up shows where the request logs of ' + acct + ' go.');
     if (!problems.length) return true;
     return confirmBox('Before you capture', problems.join(' '), 'Continue');
   }
-  function capSaveDefaults(F) { settingsSave({ capFilter: capFilter(F), capLocation: F.clientLocation, operator: F.operator, account: S.settings.account || capAccount(F) }); }
+  function capSaveDefaults(F) { settingsSave({ capFilter: capFilter(F), capLocation: F.clientLocation, operator: F.operator, account: S.settings.account || (F.storage === 'onprem' ? '' : capAccount(F)), capStorage: F.storage, capOnpremPath: F.onpremPath || '', capWatchFiles: F.watchFiles !== false }); }
   // The filter as the engine takes it: both "leave out" options explicit, ticked unless unticked.
   function capFilter(F) { return Object.assign({}, F.filter, { excludeTool: F.filter.excludeTool !== false, excludeAzure: F.filter.excludeAzure !== false }); }
 
@@ -2772,9 +2891,11 @@
     const draw = function () {
       PL.clear(card);
       const all = F.subTests.length === R.CAP_SUBS.length;
+      const onpremOnly = F.storage === 'onprem';
+      const from = onpremOnly ? 'from what Windows measured on the storage in its Start-Finish period' : F.storage === 'both' ? 'from the requests Azure logged and what Windows measured on the on-premises storage' : 'from the requests Azure logged';
       card.appendChild(h('div', { class: 'card-h' },
         h('div', null, h('h2', null, 'Sub-tests: what the application does in this window'),
-          h('p', { class: 'sub' }, 'Tick what the testers will do in the application during the window. The report gives a result for each ticked sub-test, from the requests Azure logged, next to the overall picture. Tick one per capture to report each test on its own, or several (or all) to evaluate everything the application does in one window.')),
+          h('p', { class: 'sub' }, 'Tick what the testers will do in the application during the window. The report gives a result for each ticked sub-test, ' + from + ', next to the overall picture. Tick one per capture to report each test on its own, or several (or all) to evaluate everything the application does in one window.')),
         h('div', { class: 'actions' },
           btn('All', { cls: 'sm' + (all ? ' primary' : ''), title: 'Tick every sub-test', onclick: function () { F.subTests = R.CAP_SUBS.slice(); draw(); } }),
           btn('None', { cls: 'sm ghost', title: 'Untick every sub-test', onclick: function () { F.subTests = []; draw(); } }))));
@@ -2785,16 +2906,19 @@
         const box = h('input', { type: 'checkbox', checked: on ? true : null, 'data-sub': k });
         box.addEventListener('change', function () { F.subTests = R.CAP_SUBS.filter(function (x) { return x === k ? box.checked : F.subTests.indexOf(x) >= 0; }); draw(); });
         let plan = null;
-        if (t.plan && on) {
+        if (t.plan && on && !onpremOnly) {
           const pin = h('input', { type: 'number', min: 0, max: 1000000, step: 1, value: F.planned[k] || '', placeholder: 'optional', 'aria-label': 'Planned ' + t.plan.label });
           pin.addEventListener('input', function () { F.planned[k] = pin.value === '' ? '' : Math.max(0, Math.floor(Number(pin.value) || 0)); });
           plan = h('span', { class: 'st-plan' }, 'Planned', pin, t.plan.unit);
         }
-        grid.appendChild(h('label', { class: 'subtest' + (on ? ' on' : ''), title: 'What Azure records: ' + t.records }, box, h('span', { class: 'st-ico' }, ico(t.icon, 26)),
-          h('span', { class: 'st-body' }, h('b', null, t.title), h('span', { class: 'st-text' }, t.todo), h('span', { class: 'st-metrics' }, 'Measures: ' + t.metrics.join(', ')), plan)));
+        const records = onpremOnly ? 'What Windows records: ' + t.op.records : 'What Azure records: ' + t.records + (F.storage === 'both' ? ' On-premises: ' + t.op.records : '');
+        grid.appendChild(h('label', { class: 'subtest' + (on ? ' on' : ''), title: records }, box, h('span', { class: 'st-ico' }, ico(t.icon, 26)),
+          h('span', { class: 'st-body' }, h('b', null, t.title), h('span', { class: 'st-text' }, t.todo), h('span', { class: 'st-metrics' }, 'Measures: ' + (onpremOnly ? t.op.metrics : t.metrics).join(', ')), plan)));
       });
       card.appendChild(grid);
-      card.appendChild(h('p', { class: 'small mt ' + (F.subTests.length ? 'muted' : 'bad-t') }, F.subTests.length ? F.subTests.length + ' of ' + R.CAP_SUBS.length + ' ticked. Optional: the planned number of files or documents, to follow during the test how many Azure has recorded. Every capture also reports reliability, the callers, activity over time and Azure Monitor evidence.' : 'Tick at least one sub-test.'));
+      card.appendChild(h('p', { class: 'small mt ' + (F.subTests.length ? 'muted' : 'bad-t') }, !F.subTests.length ? 'Tick at least one sub-test.' : onpremOnly
+        ? F.subTests.length + ' of ' + R.CAP_SUBS.length + ' ticked. Every capture also reports the storage behind the folder, its counters over time (latency, queue length, IOPS, throughput, busy time) and, with file events on, the file activity.'
+        : F.subTests.length + ' of ' + R.CAP_SUBS.length + ' ticked. Optional: the planned number of files or documents, to follow during the test how many Azure has recorded. Every capture also reports reliability, the callers, activity over time and Azure Monitor evidence.'));
     };
     draw();
     return card;
@@ -2804,13 +2928,19 @@
     const live = routeLive();
     const st = await api('GET', '/api/capture/status');
     if (!live()) return;
-    if (st.active) { renderCaptureLive(st); return; }
+    if (st.active) { if (st.storage === 'onprem') renderCaptureLiveOnprem(st); else renderCaptureLive(st); return; }
     const F = S.capForm = S.capForm || capDefaults();
     if (!Array.isArray(F.subTests)) F.subTests = R.CAP_SUBS.slice();
+    if (!F.storage) F.storage = 'azure';
+    const azureOn = F.storage !== 'onprem', onpremOn = F.storage !== 'azure';
+    if (onpremOn) F.mode = 'live';
     const app = 'the application';
+    const rerender = function () { route(); };
     view.appendChild(appTabs('capture'));
-    view.appendChild(pageHead('Step 5', appTestsTitle() + ': activity capture', 'Your application makes the requests: testers use it as usual (upload, download or view, edit, rename, delete) while Azure records every request on the storage account. Tick the sub-tests the testers will do, start and stop a capture here (or enter the time window afterwards), and the tool reads Azure Monitor and the StorageBlobLogs request logs for the window: one result per sub-test and per document operation, plus uploads, downloads, requests per second, concurrency, response times and errors. It sends nothing to the storage account.', null, 'monitor'));
-    view.appendChild(docOpsCard());
+    view.appendChild(pageHead('Step 5', appTestsTitle() + ': activity capture', 'Your application does the work: testers use it as usual (upload, download or view, edit, rename, delete) while the storage records it. On Azure, the tool reads Azure Monitor and the StorageBlobLogs request logs for the window; on on-premises storage (a local disk, an SMB share or NAS, or an NFS mount) it records the Windows performance counters of the storage and the file events of the folder while the capture runs; or both at once, on one clock. Tick the sub-tests, start and stop a capture, and get one result per sub-test. It sends nothing to the storage and opens no file.', null, 'monitor'));
+    view.appendChild(storageChoiceCard(F, rerender));
+    if (azureOn) view.appendChild(docOpsCard());
+    else view.appendChild(onpremCapCard());
     const grid = h('div', { class: 'grid g-side mt' });
     view.appendChild(grid);
     const left = h('div', { class: 'stack' }), right = h('div', { class: 'stack' });
@@ -2821,18 +2951,27 @@
       h('div', { class: 'form cols2' },
         field('Name', inp(F.name, function (v) { F.name = v; }, { placeholder: 'e.g. Bulk upload of 50 documents' }), null, 'span2'),
         field('Operator', inp(F.operator, function (v) { F.operator = v; })),
-        field('Where the application runs', inp(F.clientLocation, function (v) { F.clientLocation = v; }, { placeholder: 'e.g. application server in Azure, Qatar Central' })),
+        field('Where the application runs', inp(F.clientLocation, function (v) { F.clientLocation = v; }, { placeholder: onpremOn ? 'e.g. application server APP01, data centre 1' : 'e.g. application server in Azure, Qatar Central' })),
         field('Notes', h('textarea', { rows: 2, oninput: function (e) { F.notes = e.target.value; } }, F.notes), null, 'span2'))));
 
+    if (onpremOn) {
+      const pathIn = inp(F.onpremPath, function (v) { F.onpremPath = v; }, { placeholder: '\\\\fileserver\\share\\documents  or  D:\\AppData\\Documents' });
+      left.appendChild(h('div', { class: 'card', id: 'cap-onprem' }, h('h2', { class: 'h-ico' }, ico('file-share', 22), 'On-premises storage'),
+        h('p', { class: 'sub' }, 'The folder the application reads and writes: a local folder, a mapped drive, an SMB share or NAS, or an NFS mount. While the capture runs the tool records the Windows performance counters of the storage behind it every second (reads and writes per second, bytes, latency per I/O, queue length, busy time; for a share the SMB client\'s counters, the network adapter and TCP retransmissions) and, optionally, the files created, changed, renamed and deleted in the folder. Run the tool on the application server, so the counters show the application\'s own I/O.'),
+        h('div', { class: 'form' },
+          field('Folder', h('div', { style: { display: 'flex', gap: '8px' } }, pathIn, btn('Browse', { icon: 'folder', onclick: function () { return pickFolder(F.onpremPath, function (p) { F.onpremPath = p; pathIn.value = p; }); } })), 'Its sub-folders are included. Nothing in it is opened, read or changed.')),
+        chk('Record file events (created, changed, renamed, deleted)', F.watchFiles !== false, function (v) { F.watchFiles = v; }, 'Windows change notifications of the folder: a change is new content, and a save through a temporary file counts once. Some NAS and NFS servers do not send them; the counters work regardless.')));
+    }
+
     const ws = S.settings.workspaceCustomerId;
-    left.appendChild(h('div', { class: 'card' }, h('h2', null, 'Storage account and request logs'),
+    if (azureOn) left.appendChild(h('div', { class: 'card' }, h('h2', null, 'Storage account and request logs'),
       h('div', { class: 'form cols2' },
         field('Storage account', inp(F.account, function (v) { F.account = v; }, { placeholder: 'the account the application uses' }), 'Only its name: the tool reads its metrics and logs, never its data'),
         field('Log Analytics workspace', h('div', { class: 'ws-line' }, ws ? [h('b', null, S.settings.workspace || 'Workspace'), h('div', { class: 'small muted mono' }, ws)] : h('span', { class: 'muted' }, 'not known yet')),
           h('span', null, h('a', { href: '#/setup' }, 'Azure monitoring set-up'), ' finds it from the diagnostic setting')))));
 
     const fl = F.filter;
-    left.appendChild(h('div', { class: 'card' }, h('h2', null, 'Which requests are the application\'s'),
+    if (azureOn) left.appendChild(h('div', { class: 'card' }, h('h2', null, 'Which requests are the application\'s'),
       h('p', { class: 'sub' }, 'Leave the fields empty to count every caller of the account. On a shared account, filter on the application servers: their IP address as Azure sees it, or their identity. "Find activity" lists the callers.'),
       h('div', { class: 'form cols2' },
         field('Caller IP addresses', inp(fl.ips, function (v) { fl.ips = v; }, { placeholder: 'e.g. 10.20.1.4, 10.20.1.5 - or 10.20.1. - or 10.20.0.0/16' }), 'A private address with a private endpoint, otherwise the public or NAT address', 'span2'),
@@ -2848,10 +2987,11 @@
     const drawWin = function () {
       PL.clear(winBox);
       winBox.appendChild(h('div', { class: 'seg' }, [['live', 'Live: start now'], ['window', 'Time window']].map(function (m) {
-        return h('button', { type: 'button', class: F.mode === m[0] ? 'active' : '', onclick: function () { F.mode = m[0]; drawWin(); } }, m[1]);
+        const off = m[0] === 'window' && onpremOn;
+        return h('button', { type: 'button', class: F.mode === m[0] ? 'active' : '', disabled: off ? true : null, title: off ? 'On-premises storage is recorded while the capture runs: Windows keeps no history of its counters' : null, onclick: function () { F.mode = m[0]; drawWin(); } }, m[1]);
       })));
       if (F.mode === 'live') {
-        winBox.appendChild(h('p', { class: 'small muted mt' }, 'Start just before the testers begin. The live view then shows a lane per sub-test with Start and Finish buttons, and what Azure records as it arrives (about one to two minutes behind). Stop when ' + app + ' has finished, including any background job that writes to Azure. The window runs from Start to Stop, corrected to UTC with an SNTP clock check.'));
+        winBox.appendChild(h('p', { class: 'small muted mt' }, 'Start just before the testers begin. The live view then shows a lane per sub-test with Start and Finish buttons, and ' + (F.storage === 'onprem' ? 'what Windows measures on the storage, second by second' : F.storage === 'both' ? 'what Windows measures on the on-premises storage as it happens and what Azure records as it arrives (about one to two minutes behind)' : 'what Azure records as it arrives (about one to two minutes behind)') + '. Stop when ' + app + ' has finished, including any background job. The window runs from Start to Stop, corrected to UTC with an SNTP clock check.' + (onpremOn ? ' On-premises storage can only be captured live: Windows keeps no history of its counters.' : '')));
         winBox.appendChild(h('div', { class: 'actions mt' }, btn('Start capture', { cls: 'primary lg', icon: 'play', onclick: async function () {
           if (!(await capGate(F))) return;
           capSaveDefaults(F);
@@ -2894,16 +3034,43 @@
     drawWin();
 
     const acct = capAccount(F);
-    if (/^[a-z0-9]{3,24}$/.test(acct)) right.appendChild(evidenceCard(acct, { compact: true }));
-    right.appendChild(findActivityCard(F));
+    if (azureOn && /^[a-z0-9]{3,24}$/.test(acct)) right.appendChild(evidenceCard(acct, { compact: true }));
+    if (azureOn) right.appendChild(findActivityCard(F));
     right.appendChild(h('div', { class: 'card' }, h('h2', null, 'Where to run it, and what it needs'),
       h('ul', { class: 'small about-ul' },
-        h('li', null, h('b', null, 'Any computer. '), 'A capture reads Azure Resource Manager, Azure Monitor and Log Analytics over HTTPS and never connects to the storage account, so it does not need to run on the application server, and where it runs does not change the results.'),
-        h('li', null, h('b', null, 'Permissions: '), 'Monitoring Reader (or Reader) on the storage account and Log Analytics Reader on the workspace. No access key, SAS or data access.'),
-        h('li', null, h('b', null, 'Request logs: '), 'a diagnostic setting on the blob service sends StorageRead, StorageWrite and StorageDelete to Log Analytics (Azure monitoring set-up shows it). Requests made before it existed are not logged.'),
-        h('li', null, h('b', null, 'Timing: '), 'Azure publishes each request in the logs a little after it happens (usually one to two minutes, up to 15 in busy regions). While a capture runs, its live view shows the requests as they arrive; after Stop the tool analyses the window about 3, 7, 13 and 21 minutes later, while it is open.'),
+        onpremOn ? h('li', null, h('b', null, 'On-premises: on the application server. '), 'Windows counters belong to the computer that reads them: run the tool where the application runs (or on a computer that uses the same share the same way), so the counters show the application\'s I/O. No administrator rights are needed; an elevated PowerShell adds the SMB connection details (dialect, encryption).') : null,
+        azureOn ? h('li', null, h('b', null, onpremOn ? 'Azure: any computer. ' : 'Any computer. '), 'A capture reads Azure Resource Manager, Azure Monitor and Log Analytics over HTTPS and never connects to the storage account, so where it runs does not change the Azure results.') : null,
+        azureOn ? h('li', null, h('b', null, 'Permissions: '), 'Monitoring Reader (or Reader) on the storage account and Log Analytics Reader on the workspace. No access key, SAS or data access.') : null,
+        azureOn ? h('li', null, h('b', null, 'Request logs: '), 'a diagnostic setting on the blob service sends StorageRead, StorageWrite and StorageDelete to Log Analytics (Azure monitoring set-up shows it). Requests made before it existed are not logged.') : null,
+        azureOn ? h('li', null, h('b', null, 'Timing: '), 'Azure publishes each request in the logs a little after it happens (usually one to two minutes, up to 15 in busy regions). While a capture runs, its live view shows the requests as they arrive; after Stop the tool analyses the window about 3, 7, 13 and 21 minutes later, while it is open.') : null,
+        onpremOn ? h('li', null, h('b', null, 'Timing: '), 'Windows counters are live: the on-premises figures are complete the moment you press Stop, and the report opens straight away.') : null,
         h('li', null, h('b', null, 'The tool\'s own tests '), '(step 4) send real requests, so run those from the computer whose network path you want to measure: the application server, or an on-premises server for the comparison with today\'s storage.'))));
   };
+
+  // What the application keeps its files on: Azure, on-premises storage, or both (a hybrid application, or the same
+  // sub-tests on both to compare).
+  function storageChoiceCard(F, rerender) {
+    const opt = function (value, iconName, title, text) {
+      const r = h('input', { type: 'radio', name: 'cap-storage', value: value, checked: F.storage === value ? true : null });
+      r.addEventListener('change', function () { F.storage = value; if (value !== 'azure') F.mode = 'live'; rerender(); });
+      return h('label', { class: 'radio-card', 'data-storage': value }, r, ico(iconName, 24), h('div', null, h('b', null, title), h('span', null, text)));
+    };
+    return h('div', { class: 'card' }, h('h2', null, 'Where the application keeps its files'),
+      h('div', { class: 'radio-row mt' },
+        opt('azure', 'storage-account', 'Azure Blob Storage', 'Azure Monitor and the request logs of the storage account'),
+        opt('onprem', 'file-share', 'On-premises storage', 'a local disk, an SMB share or NAS, or an NFS mount: Windows counters and file events'),
+        opt('both', 'transfer', 'Both', 'a hybrid application, or Azure and on-premises side by side on one clock')));
+  }
+
+  // What a capture of on-premises storage records, and where each sub-test finds its result.
+  function onpremCapCard() {
+    const rows = ['UPLOAD', 'DOWNLOAD', 'MODIFY', 'RENAME', 'DEL', 'CONCUR', 'IOPS', 'LAT', 'META'];
+    return h('details', { class: 'card doc-ops', open: true },
+      h('summary', null, h('h2', { class: 'h-ico' }, ico('file-share', 22), 'What an on-premises capture records'),
+        h('p', { class: 'sub' }, 'The Windows performance counters of the storage behind the folder, every second: for a local disk the volume (LogicalDisk) and the physical disk; for a share the SMB client\'s view of it, the network adapter and TCP retransmissions; always the file cache, CPU and memory. With file events on, also the files created, changed, renamed and deleted. Each sub-test gets the figures of its Start-Finish period.')),
+      h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl doc-ops-tbl' }, h('thead', null, h('tr', null, h('th', null, 'Sub-test'), h('th', null, 'Its result on on-premises storage'))),
+        h('tbody', null, rows.map(function (k) { const t = R.TC_CAP[k]; return h('tr', null, h('td', { class: 'nowrap' }, h('span', { class: 'doc-op' }, ico(t.icon, 16), h('b', null, t.title))), h('td', { class: 'small' }, t.op.records)); })))));
+  }
 
   // Busy periods in the scan: minutes with at least 5% of the busiest minute's requests, gaps of up to two bins joined.
   function activePeriods(rows, step) {
@@ -3154,7 +3321,9 @@
         h('div', { class: 'actions' }, countdown, btn('Check now', { cls: 'sm', icon: 'refresh', onclick: function () { return poll(); } }))),
       msg, tiles, flow, toolLine, fresh,
       h('details', { class: 'live-details' }, h('summary', null, 'Capture details'),
-        R.kv([['Storage account', acct], ['Sub-tests', subs.map(function (k) { return R.TC_CAP[k].title; }).join(', ')], ['Requests counted', (st.filter && st.filter.text) || 'every caller'], ['Clock', st.clock], ['Workspace', ws || 'not known: see the Azure monitoring set-up']]))));
+        R.kv([['Storage account', acct], st.onpremPath ? ['On-premises storage', (st.onpremKindText || 'Folder') + ': ' + st.onpremPath] : null, ['Sub-tests', subs.map(function (k) { return R.TC_CAP[k].title; }).join(', ')], ['Requests counted', (st.filter && st.filter.text) || 'every caller'], ['Clock', st.clock], ['Workspace', ws || 'not known: see the Azure monitoring set-up']].filter(Boolean)))));
+    const opPanel = st.storage === 'both' ? onpremLivePanel(st, function () { return L.cur.markers; }) : null;
+    if (opPanel) page.appendChild(opPanel.el);
 
     // ---- one lane per sub-test
     const lanesBox = h('div', { class: 'lanes' });
@@ -3198,6 +3367,7 @@
       L.cur = await api('POST', '/api/capture/marker', { label: label, text: text || '' });
       drawMarkers();
       lanes.forEach(function (ln) { ln.update(); });
+      if (opPanel) opPanel.draw();
     }
     function drawMarkers() {
       PL.clear(markersBody);
@@ -3435,6 +3605,181 @@
     drawMarkers(); drawNow(); drawFeed(); drawTool(); drawMonitor();
     tick();
     S.timers.push(setInterval(tick, 1000));
+    if (opPanel) opPanel.start();
+    followMarkers(L, tiles, function () { drawMarkers(); lanes.forEach(function (ln) { ln.update(); }); if (opPanel) opPanel.draw(); });
+    const onKey = function (e) {
+      if (S.page !== 'capture') { document.removeEventListener('keydown', onKey); return; }
+      if (e.ctrlKey || e.altKey || e.metaKey || (e.key || '').toLowerCase() !== 'm') return;
+      const tg = e.target;
+      if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.tagName === 'SELECT')) return;
+      e.preventDefault();
+      addMarker('Marker', '').catch(function (err) { toast(err.message, 'bad'); });
+    };
+    document.addEventListener('keydown', onKey);
+  }
+
+  // Markers another program adds while a live page is open (the activity simulator, a script): followed every 3 s from
+  // the capture status, which reads nothing on the storage.
+  function followMarkers(L, el, changed) {
+    let busy = false;
+    S.timers.push(setInterval(async function () {
+      if (busy || !el.isConnected) return;
+      busy = true;
+      try {
+        const s = await api('GET', '/api/capture/status');
+        if (s.active && s.runId === L.cur.runId && (s.markers || []).length !== (L.cur.markers || []).length && el.isConnected) { L.cur = s; changed(); }
+      } catch (e) { /* the next check tries again */ }
+      finally { busy = false; }
+    }, 3000));
+  }
+
+  // The on-premises side of a live capture: what Windows measures on the storage, second by second, and the latest file
+  // events of the folder. Polls the engine every 2 s (it reads Windows counters only, nothing on the storage).
+  function onpremLivePanel(st, markersOf) {
+    const M = R.op.liveModel(), t0 = Date.parse(st.startUtc);
+    const tiles = h('div', { class: 'live-tiles' }), thr = h('div', { class: 'rpt-chart' }), lat = h('div', { class: 'rpt-chart' }), evBody = h('div'), noteEl = h('p', { class: 'small muted' });
+    const el = h('div', { class: 'card op-live', id: 'op-live' },
+      h('h2', { class: 'h-ico' }, ico('file-share', 22), 'On-premises storage, live'),
+      h('p', { class: 'sub' }, (st.onpremKindText || 'On-premises storage') + ' \u00b7 ' + (st.onpremPath || '') + '. The Windows performance counters of the storage every second, as Performance Monitor shows them' + (st.watchFiles ? ', and the files the application creates, changes, renames and deletes.' : '.')),
+      tiles, h('div', { class: 'grid g2 mt' }, h('div', { class: 'rpt' }, thr), h('div', { class: 'rpt' }, lat)),
+      st.watchFiles ? h('h3', { class: 'mt' }, 'Latest file events') : null, evBody, noteEl);
+    let busy = false;
+    const draw = function () {
+      PL.clear(tiles);
+      R.op.liveTiles(M).forEach(function (x) { tiles.appendChild(h('div', { class: 'live-tile' + (x[3] ? ' ' + x[3] : '') }, h('span', { class: 'lbl' }, x[0]), h('b', null, x[1]), h('span', { class: 'small muted' }, x[2]))); });
+      if (!M.doc.rows.length) tiles.appendChild(h('p', { class: 'small muted' }, 'Waiting for the first counters\u2026'));
+      const mk = (markersOf() || []).map(function (m) { return { x: Date.parse(m.utc), label: m.label, color: '#5c6b85' }; });
+      R.op.liveCharts(thr, lat, M, { offset: t0, markers: mk, x: { type: 'time', min: t0, max: Math.max(t0 + 60000, t0 + M.lastT()) } });
+      PL.clear(evBody);
+      if (st.watchFiles) {
+        const ev = M.events.slice(-12).reverse();
+        if (!ev.length) evBody.appendChild(h('p', { class: 'small muted' }, M.files && M.files.status === 'unavailable' ? (M.files.error || 'Windows cannot watch this folder.') : 'No file created, changed, renamed or deleted yet.'));
+        ev.forEach(function (e) { const k = R.op.FILE_KIND[e.k] || { label: e.k, color: '#8593aa' }; evBody.appendChild(h('div', { class: 'evt' }, h('span', { class: 'when' }, R.capClock(t0 + e.t)), h('span', null, h('i', { class: 'rpt-dot', style: { background: k.color } }), k.label + (e.tmp ? ' (temporary)' : '')), h('span', { class: 'mono small' }, e.p + (e.o ? ' \u2190 ' + e.o : '')))); });
+      }
+      noteEl.textContent = (M.notes || []).concat(M.error ? [M.error] : []).join(' ');
+    };
+    const poll = async function () {
+      if (busy || !el.isConnected) return;
+      busy = true;
+      try { M.add(await api('GET', '/api/capture/onprem?' + M.query())); M.error = M.error || null; }
+      catch (e) { M.error = e.message; }
+      finally { busy = false; }
+      if (el.isConnected) draw();
+    };
+    return { el: el, M: M, draw: draw, start: function () { draw(); poll(); S.timers.push(setInterval(poll, 2000)); } };
+  }
+
+  // A live capture of on-premises storage only: the lanes of the sub-tests, the counters and the file events.
+  function renderCaptureLiveOnprem(st) {
+    PL.clear(view);
+    view.appendChild(appTabs('capture'));
+    const app = appName() || 'the application';
+    const subs = R.capSubTests({ subTests: st.subTests, testCase: st.testCase });
+    const L = { cur: st, t0: Date.parse(st.startUtc), base: Date.now() - st.elapsedMs };
+    const nowAz = function () { return L.t0 + (Date.now() - L.base); };
+    const stop = btn('Stop and save', { cls: 'success', icon: 'check', onclick: async function () {
+      const r = await api('POST', '/api/capture/stop');
+      S.capForm = null;
+      toast('Capture saved: the report is ready', 'ok', 6000);
+      location.hash = '#/results/' + encodeURIComponent(r.runId);
+    } });
+    view.appendChild(pageHead('Capturing \u00b7 ' + st.runId, st.name, app.charAt(0).toUpperCase() + app.slice(1) + ' does the work on ' + (st.onpremPath || 'the folder') + ' (' + (st.onpremKindText || 'on-premises storage') + '); Windows measures the storage and reports the file events, and this page shows them as they happen. The tool only reads counters and change notifications: it opens, reads and changes no file.', [stop,
+      btn('Discard', { cls: 'ghost', onclick: async function () { if (await confirmBox('Discard this capture?', 'The recording, the window and its markers are not saved.', 'Discard', 'danger')) { await api('POST', '/api/capture/discard'); route(); } } })], 'monitor'));
+    const page = h('div', { class: 'stack' });
+    view.appendChild(page);
+    const elapsed = h('div', { class: 'rec-timer' }, PL.dur(st.elapsedMs));
+    page.appendChild(h('div', { class: 'card live-now' },
+      h('div', { class: 'card-h' }, h('div', null, h('span', { class: 'lbl small muted' }, 'Elapsed'), elapsed, h('div', { class: 'small muted' }, 'Started ' + PL.local(st.startUtc) + ' \u00b7 ' + PL.utc(st.startUtc)))),
+      h('details', { class: 'live-details' }, h('summary', null, 'Capture details'),
+        R.kv([['Storage', st.onpremKindText || 'on-premises storage'], ['Folder', st.onpremPath], ['File events', st.watchFiles ? 'recorded' : 'off'], ['Sub-tests', subs.map(function (k) { return R.TC_CAP[k].title; }).join(', ')], ['Clock', st.clock]]))));
+    const panel = onpremLivePanel(st, function () { return L.cur.markers; });
+    const lanesBox = h('div', { class: 'lanes' });
+    page.appendChild(h('div', { class: 'card' }, h('h2', null, 'Sub-tests: progress and live activity'),
+      h('p', { class: 'sub' }, 'Press Start when the testers begin a sub-test in ' + app + ' and Finish when it is done: the lane fills while it runs, and Start and Finish become markers in the report, which gives each sub-test the figures of its own period. The bars are what Windows counted for that kind of work: new files and writes for an upload, reads for a download, renames, deletes, or all I/O.'),
+      lanesBox));
+    const lanes = subs.map(opLane);
+    lanes.forEach(function (ln) { lanesBox.appendChild(ln.row); });
+    const axis = h('div', { class: 'lane-axis' });
+    lanesBox.appendChild(h('div', { class: 'lane lane-axis-row' }, h('div'), axis, h('div')));
+    page.appendChild(panel.el);
+    const markersBody = h('div');
+    const note = inp('', function () { }, { placeholder: 'Marker text (optional)' });
+    const mark = function (label) { return btn(label, { cls: 'sm', onclick: function () { return addMarker(label, note.value).then(function () { note.value = ''; }); } }); };
+    page.appendChild(h('div', { class: 'card' }, h('h3', null, 'Markers'), h('p', { class: 'small muted' }, 'The Start and Finish buttons of the sub-tests add markers; add your own here (or press M when the cursor is not in a text box). They appear as lines on the charts.'),
+      h('div', { class: 'actions' }, mark('Test started'), mark('Test finished')),
+      h('div', { class: 'actions mt' }, h('div', { style: { flex: '1', minWidth: '160px' } }, note), btn('Add marker', { cls: 'sm primary', onclick: function () { return addMarker('Marker', note.value).then(function () { note.value = ''; }); } })),
+      h('div', { class: 'mt' }, markersBody)));
+
+    async function addMarker(label, text) {
+      L.cur = await api('POST', '/api/capture/marker', { label: label, text: text || '' });
+      drawMarkers();
+      lanes.forEach(function (ln) { ln.update(); });
+      panel.draw();
+    }
+    function drawMarkers() {
+      PL.clear(markersBody);
+      const list = (L.cur.markers || []).slice().reverse();
+      if (!list.length) markersBody.appendChild(h('p', { class: 'small muted' }, 'No markers yet.'));
+      list.slice(0, 12).forEach(function (m) { markersBody.appendChild(h('div', { class: 'evt' }, h('span', { class: 'when' }, R.capClock(Date.parse(m.utc))), h('span', null, '+' + PL.dur(Date.parse(m.utc) - L.t0)), h('span', null, h('b', null, m.label), m.text ? ' - ' + m.text : ''))); });
+      if (list.length > 12) markersBody.appendChild(h('p', { class: 'small muted' }, 'and ' + PL.int(list.length - 12) + ' earlier marker(s), all in the report.'));
+    }
+    function opLane(k) {
+      const t = R.TC_CAP[k];
+      const chip = h('span', { class: 'lane-chip' }), timer = h('span', { class: 'lane-time small muted' });
+      const track = h('div', { class: 'lane-track' }), value = h('div', { class: 'lane-val' }), parts = h('div', { class: 'lane-parts small muted' });
+      const act = btn('Start', { cls: 'sm', title: 'Add a "' + t.title + ' started" or "finished" marker', onclick: function () {
+        const ivs = R.capIntervals(L.cur.markers, k), last = ivs[ivs.length - 1];
+        return addMarker(t.title + (last && last.e === null ? ' finished' : ' started'));
+      } });
+      const row = h('div', { class: 'lane', 'data-sub': k },
+        h('div', { class: 'lane-name' }, h('span', { class: 'lane-ico' }, ico(t.icon, 20)), h('div', { class: 'lane-title' }, h('b', null, t.title), h('div', { class: 'lane-st' }, chip, timer))),
+        h('div', { class: 'lane-main' }, track),
+        h('div', { class: 'lane-side' }, value, parts, h('div', { class: 'lane-act' }, act)));
+      function update() {
+        const M = panel.M, t0 = L.t0, t1 = Math.max(nowAz(), t0 + 1000), span = t1 - t0;
+        const ivs = R.capIntervals(L.cur.markers, k), last = ivs[ivs.length - 1];
+        const state = last && last.e === null ? 'run' : last ? 'done' : 'idle';
+        chip.className = 'lane-chip ' + state;
+        chip.textContent = { run: 'In progress', done: 'Finished', idle: 'Not started' }[state];
+        const took = PL.sum(ivs, function (iv) { return (iv.e === null ? t1 : iv.e) - (iv.s === null ? t0 : iv.s); });
+        timer.textContent = state === 'run' ? 'for ' + PL.dur(t1 - (last.s === null ? t0 : last.s)) : state === 'done' ? 'took ' + PL.dur(took) : '';
+        act.textContent = state === 'run' ? 'Finish' : ivs.length ? 'Start again' : 'Start';
+        act.className = 'btn sm' + (state === 'run' ? ' primary' : '');
+        row.classList.toggle('running', state === 'run');
+        PL.clear(track);
+        const pos = function (x) { return Math.max(0, Math.min(100, 100 * (x - t0) / span)); };
+        ivs.forEach(function (iv) { const a = pos(iv.s === null ? t0 : iv.s), b = pos(iv.e === null ? t1 : iv.e); track.appendChild(h('div', { class: 'lane-band' + (iv.e === null ? ' run' : ''), style: { left: a + '%', width: Math.max(0.6, b - a) + '%' } })); });
+        const ser = M.doc.rows.length ? R.op.laneSeries(M.doc, k) : [], max = ser.reduce(function (m, p) { return Math.max(m, p[1] || 0); }, 0);
+        const res = M.doc.resolutionMs || 1000, bw = 100 * res / span, color = liveColor(k);
+        ser.forEach(function (p) {
+          if (!(p[1] > 0) || !(max > 0)) return;
+          const a = pos(t0 + p[0] - res);
+          track.appendChild(h('div', { class: 'lane-bar', style: { left: a + '%', width: Math.max(0.4, Math.min(bw, 100 - a)) + '%', height: (14 + 86 * p[1] / max) + '%', background: color } }));
+        });
+        if (!ivs.length) { value.textContent = '-'; value.className = 'lane-val none'; parts.textContent = 'Press Start when the testers begin this sub-test.'; return; }
+        const f = R.op.subFigure(k, R.op.summary(M.doc, ivs.map(function (iv) { return [iv.s === null ? 0 : iv.s - t0, iv.e === null ? t1 - t0 : iv.e - t0]; }), null, true));
+        value.textContent = f.value;
+        value.className = 'lane-val' + (f.seen ? '' : ' none');
+        parts.textContent = f.sub;
+      }
+      return { row: row, update: update };
+    }
+    function drawAxis() {
+      PL.clear(axis);
+      const t0 = L.t0, t1 = Math.max(nowAz(), t0 + 1000);
+      [0, 0.25, 0.5, 0.75, 1].forEach(function (f) { axis.appendChild(h('span', { class: f === 0 ? 'first' : f === 1 ? 'last' : '', style: { left: (100 * f) + '%' } }, f === 1 ? 'now' : R.capClock(t0 + f * (t1 - t0)))); });
+    }
+    const tick = function () {
+      if (!elapsed.isConnected) return;
+      elapsed.textContent = PL.dur(Date.now() - L.base);
+      lanes.forEach(function (ln) { ln.update(); });
+      drawAxis();
+    };
+    drawMarkers();
+    panel.start();
+    tick();
+    S.timers.push(setInterval(tick, 1000));
+    followMarkers(L, elapsed, function () { drawMarkers(); lanes.forEach(function (ln) { ln.update(); }); panel.draw(); });
     const onKey = function (e) {
       if (S.page !== 'capture') { document.removeEventListener('keydown', onKey); return; }
       if (e.ctrlKey || e.altKey || e.metaKey || (e.key || '').toLowerCase() !== 'm') return;
@@ -3605,12 +3950,16 @@
   function runKindOf(x) { return x.kind === 'capture' ? 'capture' : x.kind === 'recorder' ? 'recorder' : 'tool'; }
   function runTargetText(x) {
     if (!x.target) return '-';
-    if (x.target.kind === 'fs') return 'On-prem: ' + (x.target.fsPath || '');
-    return x.kind === 'capture' ? (x.target.accountName || '') + (x.target.container ? '/' + x.target.container : '') + ' (observed)' : (x.target.accountName || '') + '/' + (x.target.container || '');
+    const op = x.onprem && x.onprem.path ? x.onprem : null;
+    if (x.target.kind === 'fs') return 'On-prem: ' + (x.target.fsKindText ? x.target.fsKindText + ' ' : '') + (x.target.fsPath || '') + (x.kind === 'capture' ? ' (observed)' : '');
+    return (x.kind === 'capture' ? (x.target.accountName || '') + (x.target.container ? '/' + x.target.container : '') + ' (observed)' : (x.target.accountName || '') + '/' + (x.target.container || '')) + (op ? ' + on-prem ' + op.path : '');
   }
   function runMeasured(x) {
     const act = x.activity;
-    if (x.kind === 'capture') return act ? (act.tableMissing ? 'no request logs in the workspace' : PL.int(act.requests || 0) + ' requests' + (act.uploadMiBps ? ' \u00b7 up ' + PL.mibps(act.uploadMiBps) : '') + (act.downloadMiBps ? ' \u00b7 down ' + PL.mibps(act.downloadMiBps) : '') + (act.settled === false ? (Date.now() - Date.parse(x.windowEndUtc || x.endUtc) > 20 * 60000 ? ' (analysed early: open it to read the logs again)' : ' (logs still arriving)') : '')) : 'waiting for the Azure request logs';
+    const opf = x.onprem && x.onprem.files ? x.onprem.files : null;
+    const opText = opf ? PL.int((opf.created || 0) + (opf.changed || 0) + (opf.renamed || 0) + (opf.deleted || 0)) + ' file events on-premises' : x.onprem ? 'on-premises counters recorded' : '';
+    if (x.kind === 'capture' && x.storage === 'onprem') return opText || 'on-premises counters recorded';
+    if (x.kind === 'capture') return (act ? (act.tableMissing ? 'no request logs in the workspace' : PL.int(act.requests || 0) + ' requests' + (act.uploadMiBps ? ' \u00b7 up ' + PL.mibps(act.uploadMiBps) : '') + (act.downloadMiBps ? ' \u00b7 down ' + PL.mibps(act.downloadMiBps) : '') + (act.settled === false ? (Date.now() - Date.parse(x.windowEndUtc || x.endUtc) > 20 * 60000 ? ' (analysed early: open it to read the logs again)' : ' (logs still arriving)') : '')) : 'waiting for the Azure request logs') + (opText ? ' \u00b7 ' + opText : '');
     if (x.kind === 'recorder') return (x.events || 0) + ' events, ' + (x.blobEvents || 0) + ' blobs';
     if (x.testCase === 'LAT' && (x.operations || []).length) return x.operations.map(function (o) { return (R.OPS[o.op] || o.op) + ' p50 ' + PL.ms(o.p50); }).join(' \u00b7 ');
     return (x.directions || []).map(function (d) { return d.direction + ' ' + PL.mibps(d.mibps); }).join(' \u00b7 ') || (x.opsPerSec ? PL.num(x.opsPerSec, 0) + ' ops/s' : '-');
@@ -4401,19 +4750,19 @@
       ]))));
 
     const flow = [
-      ['files', 'Choose the data', 'Blobs that are already in the container, and for the baseline files on the on-premises share. Nothing is uploaded or created.'],
-      ['cpu', 'The engine reads it', 'A small C# engine, compiled on this computer when the tool starts, calls the Azure Blob Storage REST API directly with read requests only (Get Blob, Get Blob Properties, List Blobs), with the parallelism and retries you choose. Data is read into memory, hashed and discarded.'],
-      ['stopwatch', 'Every request is recorded', 'Start, response headers and last byte of each request, HTTP status, retries and request IDs; CPU and network adapter every 250 ms; the network path to Azure.'],
-      ['monitor', 'Azure adds its view', 'After each test the tool reads what Azure recorded (Azure Monitor metrics, StorageBlobLogs in Log Analytics or Storage Analytics logs) and matches it to the run, minute by minute and request by request.'],
+      ['files', 'Choose the data', 'Blobs that are already in the container, and/or files on the on-premises storage: a local disk, an SMB share or NAS, or an NFS mount. Nothing is uploaded or created.'],
+      ['cpu', 'The engine reads it', 'A small C# engine, compiled on this computer when the tool starts, calls the Azure Blob Storage REST API directly with read requests only (Get Blob, Get Blob Properties, List Blobs), with the parallelism and retries you choose. Data is read into memory, hashed and discarded. On-premises it reads the files unbuffered, from the storage rather than the Windows file cache.'],
+      ['stopwatch', 'Every request is recorded', 'Start, response headers and last byte of each request, HTTP status, retries and request IDs; CPU and network adapter every 250 ms; the network path to Azure; on-premises, the Windows performance counters of the storage every second (latency per I/O, queue length, IOPS, throughput, busy time).'],
+      ['monitor', 'Azure and Windows add their view', 'After each test the tool reads what Azure recorded (Azure Monitor metrics, StorageBlobLogs in Log Analytics or Storage Analytics logs) and matches it to the run, minute by minute and request by request. On-premises, the counters Windows recorded during the test show what the storage itself did, as Performance Monitor shows it.'],
       ['report', 'A report anyone can check', 'Executive summary, ratings, charts and next steps in one self-contained HTML report or PDF, with the raw data inside and a SHA-256 fingerprint. An AI analysis pack takes it to GitHub Copilot or Microsoft 365 Copilot.']
     ];
     const nodes = [
-      ['computer', 'This computer', 'The browser UI on http://localhost, the PowerShell host and the engine. No agent, no service, nothing installed or changed in Azure.'],
+      ['computer', 'This computer', 'The browser UI on http://localhost, the PowerShell host and the engine. No agent, no service, nothing installed or changed in Azure or on the file server.'],
       ['storage-account', 'Azure Blob Storage', 'Your storage account over HTTPS, through a public or private endpoint, with Microsoft Entra ID, a SAS token or the access key. Read access is enough.'],
-      ['file-share', 'On-premises storage', 'Optional: a local folder, mapped drive or UNC share, read with the same tests for a like-for-like baseline.'],
+      ['file-share', 'On-premises storage', 'A local disk, mapped drive, SMB share or NAS, or NFS mount: read with the same tests, or captured while your application works on it, with the storage\'s Windows performance counters every second. Read access is enough.'],
       ['log-analytics', 'Azure Monitor and Log Analytics', 'Optional for the tool\'s own tests, required for activity captures: read with your own sign-in, to show what Azure recorded.']
     ];
-    view.appendChild(h('div', { class: 'card mt' }, h('h2', null, 'How it works'), h('p', { class: 'sub' }, 'Five steps from your files to a report that shows where the time went: in Azure Storage, or in the network between you and Azure.'),
+    view.appendChild(h('div', { class: 'card mt' }, h('h2', null, 'How it works'), h('p', { class: 'sub' }, 'Five steps from your files to a report that shows where the time went: in Azure Storage, in the network between you and Azure, or in the on-premises storage.'),
       h('div', { class: 'about-flow' }, flow.map(function (f, i) { return h('div', { class: 'about-step' }, h('span', { class: 'fi' }, ico(f[0], 20), h('b', null, String(i + 1))), h('h3', null, f[1]), h('p', null, f[2])); })),
       h('h3', { class: 'about-h3' }, 'What it connects to'),
       h('div', { class: 'about-arch' }, nodes.map(function (n) { return h('div', { class: 'about-node' }, ico(n[0], 28), h('div', null, h('span', { class: 'an-t' }, n[1]), h('span', { class: 'an-d' }, n[2]))); }))));
@@ -4421,7 +4770,7 @@
     const tests = [
       ['Everyday downloads'],
       ['Transfer', 'Download test', 'How long does it take to read these blobs from Azure, and where does the time go?', 'Speed per file and in total, with Azure\'s own view of the same requests'],
-      ['Standard tests'],
+      ['Standard tests: on Azure, on-premises or both'],
       ['BULK', 'Bulk retrieval', 'How fast can a batch of documents be downloaded?', 'Throughput, time to first byte and time per file'],
       ['MULTI', 'Concurrent users', 'Does performance hold when 2-3 users download at the same time, including a large document?', 'Results per user and the effect of the extra load'],
       ['SINGLE', 'Single file, repeated', 'How consistent is one read?', 'The spread of the same download (p50, p95, p99) and its variation'],
@@ -4431,10 +4780,10 @@
       ['Advanced sweeps'],
       ['SCALE', 'Parallelism sweep', 'How many parallel downloads read data fastest?', 'The recommended setting and the matching AzCopy AZCOPY_CONCURRENCY_VALUE'],
       ['IOPSCALE', 'IOPS scaling', 'How far do read operations per second scale with more workers?', 'Operations per second and latency at each level'],
-      ['App-driven tests: your application makes the requests; tick the sub-tests for each activity capture'],
+      ['App-driven tests: your application makes the requests, on Azure, on-premises or both; tick the sub-tests for each activity capture'],
     ].concat(R.CAP_SUBS.map(function (k) { const t = R.TC_CAP[k], m = t.metrics.join(', '); return ['Sub-test', t.title, t.question, m.charAt(0).toUpperCase() + m.slice(1)]; }), [
       ['Recorder', recorderTitle(), 'How long do users wait in the real application, and when does the background write reach Azure?', 'Time to acknowledgement, to completed download and to the blob appearing in Azure'],
-      ['Compare', 'Comparison', 'Is Azure faster or slower than the storage used today?', 'Run the same test type on the on-premises target and on Azure, then tick both in Results & reports and press Compare selected: a side-by-side report with like-for-like checks, the first run as the baseline']
+      ['Compare', 'Comparison', 'Is Azure faster or slower than the storage used today?', 'Choose Both: compare on Run a test (or run the same test on each target and press Compare selected in Results & reports): a side-by-side report with like-for-like checks, the on-premises run as the baseline']
     ]);
     view.appendChild(h('div', { class: 'card mt' }, h('h2', null, 'What you can test'), h('p', { class: 'sub' }, 'Each test answers one question. Every report starts with the answer in plain language, then shows the evidence behind it.'),
       h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl about-tests' },
@@ -4460,7 +4809,8 @@
       ['cpu', 'The client can be the limit', 'Sustained high CPU, or a network adapter at 80 % or more of its speed, is flagged in the report: the result then describes the computer, not the path or Azure.'],
       ['proxy', 'Proxies and inspection', 'Proxies, firewalls, VPNs and TLS inspection add time to every request and can cap throughput. The network path section shows what was in the path.'],
       ['monitor', 'Azure Monitor is per minute', 'Metrics are 1-minute totals for the whole account: they include other traffic to the same account and arrive after 1-3 minutes; logs after 2-15 minutes.'],
-      ['file-share', 'Caches on-premises', 'Files that were just read can come from the Windows cache or the storage array cache, so on-premises reads can look faster. Use files that were not read recently, or files larger than the cache.'],
+      ['file-share', 'Caches on-premises', 'The tool\'s on-premises reads bypass the Windows file cache (unless you choose to use it), so they come from the storage; a cache in the file server or storage array can still answer. The report compares the bytes read with the bytes the storage counters saw.'],
+      ['gauge', 'Counters cover the whole volume or share', 'Windows counts every program\'s I/O on the volume or share in the same seconds, and keeps no history: on-premises figures are recorded live, during the test or capture, on the computer that uses the storage.'],
       ['storage-account', 'Scale targets', 'A storage account and a single blob have their own throughput and request-rate limits, shared with other workloads on the account. One client rarely reaches them; many clients can.'],
       ['info', 'Not a benchmark', 'Results are measurements of your environment, not an official benchmark or a guarantee of Azure performance.'],
       ['transfer', 'Its own tests only read', 'The tool is read-only, so its own tests measure downloads and reads. Uploads are measured when your application makes them: capture the application\'s activity (step 5) and the report shows its upload speed and time per file from Azure\'s own logs.']
@@ -4474,28 +4824,28 @@
         ['Is this a Microsoft product?', 'No. It is a custom tool developed by Zahir Hussain Shah to help Azure customers measure storage performance while they plan and run a migration. It is not owned, published or supported by Microsoft, and it is provided as is, without warranty.'],
         ['What does it need on this computer?', 'Windows 10 or 11, or Windows Server 2016 or later, with Windows PowerShell 5.1 (built in) or PowerShell 7, and Microsoft Edge or Google Chrome. It runs from its own folder: no installer, no service, no agent. Azure CLI or the Az.Accounts module is needed only to read Azure Monitor and Log Analytics with your own sign-in.'],
         ['Do I need administrator rights?', 'No. The web server listens on localhost, which Windows allows for normal users; the execution policy is relaxed for the PowerShell window only, and the Az.Accounts module (when it is missing) is installed for the current user only; CPU and network counters are read with standard Windows calls.'],
-        ['Does it change anything in Azure or on-premises?', 'No. The tool is read-only. It sends only read requests to Azure Storage (Get Blob, Get Blob Properties, List Blobs, Get Blob Service Properties) and only reads from Azure Resource Manager, Azure Monitor and Log Analytics. It never uploads, writes, changes or deletes blobs, settings, diagnostic settings, logging or role assignments, and it never writes to the on-premises share. Downloads go to memory and are discarded. The only files it writes are its own runs, reports and settings in its data folder. Commands that change Azure settings (for example turning on request logs) are only shown, for your Azure team to run.'],
-        ['Which storage services can it test?', 'Azure Blob Storage: standard general-purpose v2 and premium block blob accounts, through a public or a private endpoint. Accounts with a hierarchical namespace (Azure Data Lake Storage) can be tested through their Blob endpoint. An Azure file share can be measured over SMB by entering its UNC path as the on-premises target; the result then describes SMB from this computer.'],
+        ['Does it change anything in Azure or on-premises?', 'No. The tool is read-only. It sends only read requests to Azure Storage (Get Blob, Get Blob Properties, List Blobs, Get Blob Service Properties) and only reads from Azure Resource Manager, Azure Monitor and Log Analytics. It never uploads, writes, changes or deletes blobs, settings, diagnostic settings, logging or role assignments, and it never writes to the on-premises storage: there it reads only the files you choose, the Windows performance counters and the folder\'s change notifications. Downloads go to memory and are discarded. The only files it writes are its own runs, reports and settings in its data folder. Commands that change Azure settings (for example turning on request logs) are only shown, for your Azure team to run.'],
+        ['Which storage services can it test?', 'Azure Blob Storage: standard general-purpose v2 and premium block blob accounts, through a public or a private endpoint. Accounts with a hierarchical namespace (Azure Data Lake Storage) can be tested through their Blob endpoint. An Azure file share can be measured over SMB by entering its UNC path as the on-premises target; the result then describes SMB from this computer. On-premises: a local disk or volume, a mapped drive, an SMB share or NAS, or an NFS mount, with the Windows performance counters of the storage recorded during every test and capture.'],
         ['How is it different from AzCopy or Azure Storage Explorer?', ['Those tools move data; this one only reads and measures how data moves, and explains the result. It uses the same Blob REST read operation as AzCopy (Get Blob), so its parallelism sweep tells you which AzCopy setting to use: ', code('AZCOPY_CONCURRENCY_VALUE'), '. Find the limits and the best settings with this tool, then move the data with AzCopy or your migration tool.']]
       ]],
       ['Running tests', [
         ['Which test should I run first?', 'Start on the Download test page with a few blobs that are already in the container: within a minute it shows the speed and what Azure recorded. For an evaluation, run Bulk retrieval and Concurrent users with representative documents, then the parallelism sweep to find the best setting, and Latency or IOPS when the application reads many small files.'],
         ['How long does a test take?', 'It depends on the data volume and the link. A bulk test with 25 to 50 documents usually takes a few minutes; IOPS tests run for the time you set (30 seconds by default); sweeps run the workload once per setting (2 to 12 settings). Azure Monitor data can be fetched a few minutes after the test, logs up to 15 minutes after.'],
-        ['What test data should I use?', 'Blobs that are already in the container and represent real documents, in the sizes users work with. The tool never uploads, so the data has to be in the container already: the documents your application uploads during its own tests are ideal (capture them with an activity capture), or a set copied once by your Azure team with AzCopy or Azure Storage Explorer. For the on-premises baseline, choose comparable files on the share.'],
-        ['Can the application itself be the test?', 'Yes: that is an activity capture (step 5). Testers use the application as usual while you start and stop a capture in the tool, or you enter the time window afterwards. The tool reads what Azure recorded for that window (Azure Monitor metrics and the StorageBlobLogs request logs), filters it to the application by caller IP address, identity or user agent, and reports uploads, downloads, time per file, requests per second, requests in flight, response times and errors.'],
-        ['Where does the tool have to run?', 'For an activity capture, anywhere: it only reads Azure Resource Manager, Azure Monitor and Log Analytics over HTTPS and never connects to the storage account, so the results are the same from any computer with an Azure sign-in (Monitoring Reader on the account, Log Analytics Reader on the workspace). The tool\'s own tests (step 4) do send requests, so run them from the computer whose network path matters: the application server, or an on-premises server for the comparison with today\'s storage. The recorder runs where the tester works.'],
+        ['What test data should I use?', 'Blobs that are already in the container and represent real documents, in the sizes users work with. The tool never uploads, so the data has to be in the container already: the documents your application uploads during its own tests are ideal (capture them with an activity capture), or a set copied once by your Azure team with AzCopy or Azure Storage Explorer. On-premises, choose comparable files on the storage, ideally the same documents.'],
+        ['Can the application itself be the test?', 'Yes: that is an activity capture (step 5). Testers use the application as usual while you start and stop a capture in the tool, or you enter the time window afterwards. The tool reads what Azure recorded for that window (Azure Monitor metrics and the StorageBlobLogs request logs), filters it to the application by caller IP address, identity or user agent, and reports uploads, downloads, time per file, requests per second, requests in flight, response times and errors. On on-premises storage the tool records, while the capture runs, the Windows counters of the storage and the files the application creates, changes, renames and deletes in its folder.'],
+        ['Where does the tool have to run?', 'For an activity capture on Azure, anywhere: it only reads Azure Resource Manager, Azure Monitor and Log Analytics over HTTPS and never connects to the storage account, so the results are the same from any computer with an Azure sign-in (Monitoring Reader on the account, Log Analytics Reader on the workspace). The tool\'s own tests (step 4) do send requests, so run them from the computer whose network path matters: the application server, or an on-premises server for the comparison with today\'s storage. For on-premises storage, on the computer that uses it, normally the application server: Windows counters are per computer. The recorder runs where the tester works.'],
         ['How do I see whether Azure Monitor is on, and which workspace it uses?', 'Sign in and open Azure monitoring set-up: the tool reads every diagnostic setting of the storage account and of its blob, file, queue and table services, and shows which log categories and metrics each one sends, to which Log Analytics workspace (with resource group, region, workspace ID and retention), how many blob request records arrived in the last 24 hours and whether your sign-in can read them. Platform metrics need no setting: Azure always collects them.'],
-        ['Do I need the on-premises target?', 'Only to compare Azure with the storage used today. App-driven tests need neither the on-premises target nor the Azure target: they only read Azure Monitor and Log Analytics. The tool-driven tests need the Azure target; the on-premises target adds a baseline.'],
-        ['What does an app-driven test measure?', 'An activity capture records a time window in which your application uses the storage account. Tick the sub-tests the testers do in that window: ' + R.CAP_SUBS.map(function (k) { return R.TC_CAP[k].title; }).join(', ') + '. The report gives one result per ticked sub-test (for example upload throughput and time per file for Bulk upload, documents updated and time per save for Bulk modify, requests in flight and throttling for Concurrent operations), and for every capture also the document operations, activity over time, errors, callers and the Azure Monitor evidence. Tick one sub-test per capture to report each test on its own, or several to cover everything the application does in one window.'],
+        ['Do I need the on-premises target?', 'Only to test the storage used today: on its own, or next to Azure to compare. Tool-driven tests need at least one target (Azure, on-premises or both). App-driven tests on Azure need no target (they read Azure Monitor and Log Analytics); an on-premises capture needs only the folder the application works in, entered on the capture page.'],
+        ['What does an app-driven test measure?', 'An activity capture records a time window in which your application uses the storage: the storage account, an on-premises folder, or both. Tick the sub-tests the testers do in that window: ' + R.CAP_SUBS.map(function (k) { return R.TC_CAP[k].title; }).join(', ') + '. The report gives one result per ticked sub-test (for example upload throughput and time per file for Bulk upload, documents updated and time per save for Bulk modify, requests in flight and throttling for Concurrent operations), and for every capture also the document operations, activity over time, errors, callers and the Azure Monitor evidence. Tick one sub-test per capture to report each test on its own, or several to cover everything the application does in one window.'],
         ['Does a capture see updates, versions and renames, not only uploads and downloads?', 'Yes. Every request on a document is matched to the operation it belongs to, and the report has a section "Document operations": uploads of new documents, downloads and views, updates (new content, or new properties or metadata), requests on earlier versions or snapshots, renames and deletes, each with its count, documents, time and failures. A save counts as an update when the document was already in the storage account: Azure logged a successful request on it before (by any caller, in the window or the 7 days before), or the save was conditioned on its ETag (If-Match). Blob storage has no rename: applications copy the document to the new name and delete the old one, which the tool pairs up (with a hierarchical namespace it is one Rename request); if the application keeps document names in its own database, a rename changes nothing in Azure Storage. A download and a view are the same request (Get Blob). With blob versioning on, Azure keeps the previous content of every update as a version; the report says whether it is on.'],
         ['How do our application tests map to the sub-tests?', R.DOC_TESTS.map(function (x) { return x[0] + ': ' + R.TC_CAP[x[1]].title + ' (' + x[2] + ')'; }).join('; ') + '. Run each test in its own capture, or several in one capture with the Start and Finish buttons of each lane, so the report marks when each ran.'],
-        ['Can I try an app-driven test without the application?', ['Yes. Start a capture here, then run ', code('.\\tools\\Start-AppActivitySimulator.ps1'), ' in another PowerShell window, in the tool\'s folder. It stands in for a document application on the account the tool captures (the subscription, resource group, account and container in Settings, or those you give it): it uploads, downloads, browses, edits, renames and deletes test documents, three users at once, a burst of small requests and requests one at a time, so every sub-test gets activity. It sets the planned numbers, presses Start and Finish for each lane, and prints what the capture should report. Unlike this tool it writes, so it needs Storage Blob Data Contributor (or the account key with -Auth Key); it works only in a folder of its own (appsim/...), asks before it starts, and deletes everything it created at the end. Filter the capture on the user agent DocAppSimulator to count only the simulator.']],
-        ['What do I see while a capture runs?', 'Every 30 seconds the page reads what Azure has recorded so far. Each sub-test has a lane: press Start and Finish as the testers begin and end it (the lane fills and shows a timer), and the bars show the requests Azure logged for it, with its figures (files saved, documents read, updated, renamed or deleted, requests per second, response time). Enter the planned number of files or documents to follow how many Azure has recorded. Below are the latest requests (operation, blob, size, time, result, caller), the requests that did not succeed, who made the requests and which ones are left out, Azure Monitor for the whole account, and every call the tool itself made. Requests appear about one to two minutes after they happen, because Azure publishes its request logs with a short delay; the hatched end of each lane marks that period.'],
+        ['Can I try an app-driven test without the application?', ['Yes. Start a capture here, then run ', code('.\\tools\\Start-AppActivitySimulator.ps1'), ' in another PowerShell window, in the tool\'s folder. It stands in for a document application on the account the tool captures (the subscription, resource group, account and container in Settings, or those you give it): it uploads, downloads, browses, edits, renames and deletes test documents, three users at once, a burst of small requests and requests one at a time, so every sub-test gets activity. It sets the planned numbers, presses Start and Finish for each lane, and prints what the capture should report. Unlike this tool it writes, so it needs Storage Blob Data Contributor (or the account key with -Auth Key); it works only in a folder of its own (appsim/...), asks before it starts, and deletes everything it created at the end. Filter the capture on the user agent DocAppSimulator to count only the simulator. On-premises, ', code('-Target OnPrem -Path <folder>'), ' does the same as file operations in a folder of its own inside that folder (write access to it is enough, no Azure sign-in), and ', code('-Target Both'), ' works on the account and the folder at once.']],
+        ['What do I see while a capture runs?', 'Every 30 seconds the page reads what Azure has recorded so far. Each sub-test has a lane: press Start and Finish as the testers begin and end it (the lane fills and shows a timer), and the bars show the requests Azure logged for it, with its figures (files saved, documents read, updated, renamed or deleted, requests per second, response time). Enter the planned number of files or documents to follow how many Azure has recorded. Below are the latest requests (operation, blob, size, time, result, caller), the requests that did not succeed, who made the requests and which ones are left out, Azure Monitor for the whole account, and every call the tool itself made. Requests appear about one to two minutes after they happen, because Azure publishes its request logs with a short delay; the hatched end of each lane marks that period. On-premises storage needs no wait: the counters (reads, writes, latency per I/O, queue length, busy time) and the latest file events show second by second.'],
         ['Does the tool upload, download or connect to the storage account during an app-driven test?', 'No. During an activity capture the application under test makes every request; the tool sends nothing to the storage account. It reads Azure Monitor and Log Analytics (every 30 seconds while the live view is open, and about 3, 7, 13 and 21 minutes after Stop) and checks its clock once against time.windows.com. The live view lists each of these calls and counts the requests the tool sent to Azure Storage (0), and Azure\'s own logs confirm it: they show no request with the tool\'s ID in the window. Azure\'s own services also call the account now and then: the storage resource provider (user agent SRP) reads the account settings, for example when the Azure portal opens the account, and Microsoft Defender for Cloud checks it. New captures leave those requests out and show them separately, so an idle window reads as "no application activity".'],
         ['A sub-test shows no result. Was the data lost?', 'The report says why, per sub-test. "Not carried out": no request of that kind reached the account from the application in the window, and Azure Monitor, which counts every request to the account whatever the logs hold, agrees. "Left out by the filter": Azure logged such requests, but from a caller the filter does not match (the card names it). "Outside the window": the application made them shortly before Start or after Stop (the card gives the times). "Not in the logs": Azure Monitor counted requests that the request logs do not hold (check the diagnostic setting). "Not seen yet": the logs are still arriving. Waiting longer never adds requests that Azure did not receive: start the capture, run the test in the application, and press Stop only when the live view shows its requests.'],
-        ['How do I compare on-premises storage with Azure?', 'Run the same test type with the same files twice: once with the target On-premises (file share), once with Azure Blob (Run a test). In Results & reports, tick the on-premises run first (it becomes the baseline), then the Azure run, and press Compare selected. The comparison report checks that the runs are like for like (same client, the same files with the same SHA-256 content), puts the throughput and request times side by side, and concludes which is faster and by how much. A capture of your application on Azure can be compared the same way.'],
+        ['How do I compare on-premises storage with Azure?', 'On Run a test, choose Both: compare: the same test runs on the on-premises storage first, then on Azure, the two runs are tagged together and the bar at the top opens the comparison. Or run the same test type twice (target On-premises, then Azure Blob), tick the on-premises run first in Results & reports (it becomes the baseline) and press Compare selected. The comparison report checks that the runs are like for like (same client, the same files with the same SHA-256 content), puts the throughput and request times side by side, and concludes which is faster and by how much. A capture of your application on Azure can be compared the same way.'],
         ['Access key, SAS or Microsoft Entra ID?', 'Microsoft Entra ID is the best choice: Storage Blob Data Reader on the test container, and no shared secret. Next best is a read-only SAS (read and list) limited to the container with a short expiry. The access key gives full access to the account, although the tool only reads with it; it is also the only way to read Storage Analytics logs. Keys and SAS tokens are kept in memory only.'],
-        ['Which permissions are needed?', ['Tests: Storage Blob Data Reader on the container, or a container SAS with read and list (', code('rl'), '). Reading Azure evidence: Monitoring Reader on the storage account for metrics, and Log Analytics Reader on the workspace for StorageBlobLogs. The tool needs no write permission anywhere. Turning request logs on is done by your Azure team with the commands on the Azure monitoring set-up page.']],
+        ['Which permissions are needed?', ['Tests: Storage Blob Data Reader on the container, or a container SAS with read and list (', code('rl'), '). Reading Azure evidence: Monitoring Reader on the storage account for metrics, and Log Analytics Reader on the workspace for StorageBlobLogs. The tool needs no write permission anywhere. Turning request logs on is done by your Azure team with the commands on the Azure monitoring set-up page. On-premises: read access to the folder; the Windows performance counters need no extra rights.']],
         ['Is the Azure side captured automatically?', 'Yes, when you are signed in to Azure. Before a test on Azure the tool checks that the metrics can be read and that request logs are on, and says what is missing (it does not change anything). After the test it reads the Azure Monitor metrics about 3 minutes later and the request logs 5 to 25 minutes later, while the tool is open, and attaches them to the report. Fetch buttons in the report do the same at any time.'],
         ['Can I test from several computers at the same time?', 'Yes. Start the tool on each computer, let iterations start on a UTC minute boundary, and compare the runs; Azure Monitor shows the combined load per minute. The Concurrent users test simulates two or three users from one computer.'],
         ['Can I repeat or schedule a test?', ['Yes. On Run a test, Save this test as a plan keeps the test, its settings and the blobs it reads (never credentials); Load repeats it exactly, and Repeat runs it up to 96 times, minutes apart, as a series tagged together while the page stays open. Without the browser, ', code('Start-StoragePerformanceAnalyzer.ps1 -RunPlan "<plan>" -AcceptDisclaimer'), ' runs a saved plan from Task Scheduler or a pipeline, attaches the Azure evidence (', code('-WaitForEvidence'), '), saves the reports and exits with 0 (targets met), 1 (a target missed or a request failed) or 2 (it could not run). Run unattended next to a plan shows the exact command; the tool never creates scheduled tasks itself.']],
@@ -4512,6 +4862,8 @@
         ['How many times should I repeat a test?', 'At least three iterations. The report shows the variation between them (CV): up to 10 % is stable, up to 20 % reasonably stable; above that, repeat at another time before drawing conclusions.'],
         ['Is a difference between two runs real?', 'A comparison report tests it in Is the difference real?: the throughput of the repeats with Welch\'s t-test on their logarithms, and the time per file or request with the Mann-Whitney U test and the Hodges-Lehmann ratio, each with a 95% confidence interval and a p-value. A difference is confirmed when the interval leaves out 1.00x (no change) and p is below 0.05. It needs at least two repeats a side for throughput (three or more narrow the interval) and 8 files or requests a side for times; otherwise the verdict says too few repeats. The distribution chart shows the time of every file in each run.'],
         ['Can I show a report in a meeting?', 'Yes. Present (or the P key) shows a report, a comparison or the PoC scorecard full screen, one section per slide: arrows move, G shows all slides, F switches full screen and Esc goes back. Exported HTML reports have the same Present button. Ctrl+K opens the command palette to jump to any page, run, tag, saved plan or setting.'],
+        ['How are on-premises results rated?', 'Latency per I/O, averaged over the I/Os, with Microsoft\'s guidance for Windows storage: up to 5 ms Excellent, 10 ms Good, 20 ms Fair, above that Poor. The average queue length is rated at 1, 2 and 4 I/Os and the busy time at 50, 75 and 90 %. The report then names what set the pace: the Windows file cache, this computer\'s CPU, the network adapter, TCP retransmissions, SMB credit stalls, the storage itself (latency rising with the queue), slow single I/Os, a saturated volume, or headroom left.'],
+        ['Is it the same as Performance Monitor?', 'It reads the same counters through the same Windows API (PDH), every second, for the storage behind the folder only: LogicalDisk and PhysicalDisk for a local disk, SMB Client Shares for a share, the network adapter and TCP for network storage, and the file cache, CPU and memory. Each sub-test of a capture gets its own figures, and every report downloads perfmon-counters.csv, which opens in Performance Monitor (View log data), relog and Excel.'],
         ['Standard or premium storage account?', 'Premium block blob accounts give lower and more consistent latency and more small operations per second, at a higher price per GB stored. Standard general-purpose v2 accounts are usually enough for bulk throughput. If small files matter, run the Latency and IOPS tests against both.'],
         ['Will the storage account cope with production load?', 'The readiness card of each report compares the busiest second of the test, and the busiest Azure Monitor minute of the account, with Azure\'s published scalability targets for the account\'s type and region (for a standard account, for example 20,000 or 40,000 requests per second), and the busiest blob with the 3,000 requests per second of a single block blob. Set the expected production load (for example 5 times the test) in Settings > Planning & targets: below 50% of a target is comfortable, 50 to 80% needs watching, above 80% is at risk. Premium block blob accounts have no fixed published target. The card also checks the account\'s configuration: kind, redundancy, minimum TLS, network access and shared key access.'],
         ['How steady was the result?', 'Tests that measure for a minute or more get a Stability over time card: the throughput or request rate of each slice of the test, how much the slices vary (CV), the slowest slice, whether the rate drifted down from the first to the last third, and the share of time at or above the target. Steady paths vary little; a dropping or jumpy rate points at a shared link, throttling or a busy client.']
@@ -4539,7 +4891,7 @@
     view.appendChild(h('div', { class: 'grid g2 mt' },
       h('div', { class: 'card' }, h('h2', null, 'Disclaimer'), h('ul', { class: 'small about-ul' },
         h('li', null, 'This tool is read-only: it does not create, change or delete any resource, setting or data, in Azure or on-premises. It only reads.'),
-        h('li', null, 'This is not a Microsoft product, and it is not owned, published or supported by Microsoft. It is a custom tool that helps Azure customers measure Azure Storage performance to and from Azure while they plan and run a migration.'),
+        h('li', null, 'This is not a Microsoft product, and it is not owned, published or supported by Microsoft. It is a custom tool that helps Azure customers measure Azure Storage performance, and the on-premises storage they use today, while they plan and run a migration.'),
         h('li', null, 'It is provided "as is", without warranty or support. Use it at your own risk.'),
         h('li', null, 'Downloads create real network traffic; Azure bills read transactions and data transfer (egress) as usual.'),
         h('li', null, 'Results describe this computer, its network path and the time of the test. They are not a guarantee or an official benchmark of Azure performance.'),
@@ -4570,7 +4922,7 @@
     add('Go to', 'Download test', 'Quick test: pick blobs and watch the speed', 'transfer', function () { location.hash = '#/transfer'; });
     add('Go to', 'Overview', 'The evaluation workflow, its steps and recent runs', 'overview', function () { location.hash = '#/overview'; }, 'home start');
     add('Go to', '1 \u00b7 Azure monitoring set-up', 'What Azure records for the account, read-only', 'monitor', function () { location.hash = '#/setup'; }, 'diagnostic settings log analytics workspace metrics');
-    add('Go to', '2 \u00b7 Storage targets', 'The Azure container and the on-premises baseline', 'storage-account', function () { location.hash = '#/targets'; }, 'connect entra sas key share folder');
+    add('Go to', '2 \u00b7 Storage targets', 'The Azure container and the on-premises storage', 'storage-account', function () { location.hash = '#/targets'; }, 'connect entra sas key share folder smb nfs nas disk');
     add('Go to', '3 \u00b7 Test files', 'Blobs and files the tests read', 'files', function () { location.hash = '#/data'; }, 'blobs select');
     add('Go to', '4 \u00b7 Run a test', 'Tool-driven tests, presets and saved plans', 'run', function () { location.hash = '#/run'; });
     add('Go to', '5 \u00b7 App-driven tests', 'Activity capture: your application makes the requests', 'recorder', function () { location.hash = '#/capture'; }, 'capture');

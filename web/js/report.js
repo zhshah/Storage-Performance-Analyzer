@@ -489,6 +489,9 @@
       if (run.mode === 'latency') title = 'Typical request: ' + (mainOps.map(function (o) { return (/Write|Put/.test(o.op) ? 'write ' : 'read ') + PL.ms(o.ms.p50); }).join(', ') || '-');
     }
     if (!d.isFs && tcp) A.cards.push({ label: 'Network round trip', icon: 'round-trip', value: PL.ms(rtt), sub: 'TCP connect' + (p.addressClass ? ' to a ' + p.addressClass + ' endpoint' : '') + (p.tlsProtocol ? ' \u00b7 ' + tlsLabel(p.tlsProtocol) : ''), rating: rateBelow(rtt, [10, 30, 80]), why: 'Best of ' + tcp.n + ' connections opened before the test.' });
+    // On-premises storage: what Windows measured on the storage (its points follow the throughput ones below).
+    const opPoints = A.points;
+    if (d.isFs && R.op && R.op.doc(bundle)) { A.points = []; R.op.assessCards(A, bundle, d); A.opPoints = A.points; A.points = opPoints; }
     let rel = 'excellent', relWhy = 'No failed requests, no retries, no throttling.';
     if (failed || lost || run.status !== 'completed') { rel = 'poor'; relWhy = failed ? failed + ' transfer(s) failed after retries.' : lost ? PL.int(lost) + ' request(s) failed and were not retried.' : 'The run did not complete (' + run.status + ').'; }
     else if (thr) { rel = 'fair'; relWhy = PL.int(thr) + ' request(s) were throttled (HTTP 503/500) and retried.'; }
@@ -501,7 +504,7 @@
       if (mis) { lv = 'poor'; val = PL.int(mis) + ' mismatch'; why = 'Some files arrived different from the source: investigate before using these results.'; }
       else if (checked >= st.filesOk) { lv = 'excellent'; val = 'All ' + PL.int(checked) + ' checked'; why = plan.readOnly ? 'Every file was verified end to end: its SHA-256 matched the sha256 metadata of the blob.' : 'Every file was verified end to end (SHA-256, or MD5 checked by Azure).'; }
       else if (checked > 0) { lv = 'good'; val = PL.int(checked) + ' of ' + PL.int(st.filesOk) + ' checked'; why = 'The other files were hashed but had nothing to compare with (no sha256 metadata on the blob) or were read in parallel ranges.'; }
-      else if (d.files.some(function (f) { return f.ok && f.sha256; })) { lv = 'na'; val = 'Hashed, not compared'; why = 'Every file was hashed (SHA-256), but the blobs carry no sha256 metadata to compare with, so the content was not verified end to end. Blobs that have a sha256 metadata value are verified automatically.'; }
+      else if (d.files.some(function (f) { return f.ok && f.sha256; })) { lv = 'na'; val = 'Hashed, not compared'; why = d.isFs ? 'Every file was hashed (SHA-256) as it was read. Files on on-premises storage carry no reference hash to compare with, so the hashes record what was read: compare them with a later run to see whether a file changed.' : 'Every file was hashed (SHA-256), but the blobs carry no sha256 metadata to compare with, so the content was not verified end to end. Blobs that have a sha256 metadata value are verified automatically.'; }
       A.cards.push({ label: 'Data integrity', icon: 'integrity', value: val, sub: PL.int(st.filesOk) + ' files transferred', rating: lv, why: why });
     }
 
@@ -510,7 +513,9 @@
     const util = linkMbps && rate ? 100 * PL.toMbps(rate) / linkMbps : NaN;
     const nicUtil = p.nicSpeedBps && rate ? 100 * PL.toMbps(rate) * 1e6 / p.nicSpeedBps : NaN;
     let bott;
+    const opPace = d.isFs && R.op ? R.op.runPace(bundle, d) : null;
     if (cpu && cpu.sustained) bott = { value: 'This computer', chip: ['Client-limited', 'r-poor'], tone: 'warn', text: 'This computer\'s CPU was at 90% or more for ' + PL.pct(cpu.hotPct, 0) + ' of the test, so the result may understate what the network and ' + where + ' can do.' };
+    else if (opPace) bott = opPace;
     else if (util >= 80) bott = { value: 'Network link', chip: ['Link-limited', 'r-fair'], tone: 'info', text: 'The test used ' + PL.pct(util, 0) + ' of the ' + PL.num(linkMbps, 0) + ' Mbit/s link, so the link itself sets the pace.' };
     else if (nicUtil >= 80) bott = { value: 'Network adapter', chip: ['Adapter-limited', 'r-fair'], tone: 'info', text: 'The test used ' + PL.pct(nicUtil, 0) + ' of this computer\'s ' + PL.num(p.nicSpeedBps / 1e6, 0) + ' Mbit/s network adapter.' };
     else if (A.split && A.split.outsidePct >= 70) bott = { value: 'Network path', chip: ['Network-bound', 'r-info'], tone: 'info', text: 'Azure Storage spent only ' + PL.pct(A.split.serverPct, 0) + ' of the request time on its side (about ' + PL.ms(A.split.serverMean) + ' per request); the other ' + PL.pct(A.split.outsidePct, 0) + ' was the network path between ' + client + ' and Azure (' + A.split.source + ').' };
@@ -566,6 +571,7 @@
       else A.points.push([util >= 15 ? 'info' : 'warn', 'That is ' + PL.pct(util, 0) + ' of the ' + PL.num(linkMbps, 0) + ' Mbit/s link to Azure' + (util < 15 ? ': most of the link was unused, so more parallel transfers or a different client location may help.' : '.')]);
     }
     A.points.push([bott.tone, bott.text]);
+    (A.opPoints || []).forEach(function (x) { A.points.push(x); });
     if (sw) A.points.push([sw.rising ? 'warn' : 'info', sw.insight]);
     if (sw && !sw.block) {
       const lat = function (x) { return sw.iops ? x.opMs : x.fileMs; };
@@ -1124,7 +1130,9 @@
     const hasSweep = !!sweepInfo(run, d);
     const hasRepeat = (st.iterations || []).length > 1 && !hasSweep;
     let n = 3 + (hasSweep ? 1 : 0) + (hasTransfers ? 1 : 0) + 1 + (hasRepeat ? 1 : 0);
+    const onprem = d.isFs && R.op ? R.op.doc(bundle) : null;
     if (!d.isFs) { d.secAzure = ++n; n++; }
+    else if (onprem) d.secOnprem = ++n;
     n++;
     if (run.mode === 'files') n++;
     d.secErrors = ++n;
@@ -1133,9 +1141,10 @@
     root.appendChild(doc);
 
     const statusTone = run.status === 'completed' && !st.filesFailed && !st.requestErrors ? 'ok' : (run.status === 'completed' ? 'warn' : 'bad');
-    const targetText = d.isFs ? (run.target.label || 'On-premises storage') + ' - ' + run.target.fsPath : 'Azure Blob ' + run.target.accountName + ' / ' + run.target.container;
+    const fsInfo = d.isFs ? (run.target.fsInfo || (onprem && onprem.info) || null) : null;
+    const targetText = d.isFs ? (run.target.label || 'On-premises storage') + ' - ' + (fsInfo && fsInfo.kindText ? fsInfo.kindText + ' - ' : '') + run.target.fsPath : 'Azure Blob ' + run.target.accountName + ' / ' + run.target.container;
     doc.appendChild(cover({
-      customer: run.customer, eyebrow: (d.isFs ? 'On-premises storage benchmark' : 'On-premises to Azure Blob Storage') + ' \u00b7 ' + tc.title,
+      customer: run.customer, eyebrow: (d.isFs ? (fsInfo && fsInfo.kindText ? fsInfo.kindText + ' benchmark' : 'On-premises storage benchmark') : 'On-premises to Azure Blob Storage') + ' \u00b7 ' + tc.title,
       title: run.name || tc.title, subtitle: tc.text,
       generated: ctx.generatedUtc,
       meta: [
@@ -1150,7 +1159,7 @@
     doc.appendChild(guideBlock(d));
 
     // 1. Key results
-    const s1 = section('1', 'Key results', (d.isFs ? 'Measured by the tool on this computer against the on-premises storage.' : 'Measured by the tool on this computer; Azure\'s own record of the same requests follows in section ' + d.secAzure + '.') + ' Each tile shows a value and what it is based on; the coloured edge is green when fine, amber for attention and red for a problem.');
+    const s1 = section('1', 'Key results', (d.isFs ? 'Measured by the tool on this computer against the on-premises storage' + (onprem ? '; what Windows measured on the storage meanwhile follows in section ' + d.secOnprem + '.' : '.') : 'Measured by the tool on this computer; Azure\'s own record of the same requests follows in section ' + d.secAzure + '.') + ' Each tile shows a value and what it is based on; the coloured edge is green when fine, amber for attention and red for a problem.');
     const tiles = h('div', { class: 'rpt-kpis' });
     if (run.mode === 'files') {
       d.dirs.forEach(function (ds) {
@@ -1270,7 +1279,11 @@
         bands: bands, height: 220, y: { integer: true, format: function (v) { return PL.int(v); }, label: 'ops/s' }
       })));
     }
-    if (d.isFs) s5.appendChild(note('File-system reads can be served from the Windows file cache or the array cache when the same files were ' + (run.plan && run.plan.readOnly ? 'read' : 'written or read') + ' shortly before; treat read latency below ~1 ms as cache hits, not disk latency.' + (run.plan && run.plan.readOnly ? '' : ' Writes use write-through and FlushFileBuffers, so they reflect the storage acknowledgement.'), 'warn'));
+    if (d.isFs) {
+      const fc = run.plan && run.plan.fsCache;
+      if (fc === 'bypass' && !run.plan.fsCacheFallback) s5.appendChild(note('Reads bypassed the Windows file cache (unbuffered), so each read went to the storage: the latency is the storage\'s own' + (onprem ? ', and section ' + d.secOnprem + ' shows how Windows timed the same I/Os on the storage.' : '.') + ' A cache in the disk, the array or the file server can still answer.', 'info'));
+      else s5.appendChild(note('File-system reads can be served from the Windows file cache or the array cache when the same files were ' + (run.plan && run.plan.readOnly ? 'read' : 'written or read') + ' shortly before' + (fc === 'use' ? ' (this test read through the cache, as chosen)' : fc === 'bypass' ? ' (this storage refused unbuffered reads, so the test read through the cache)' : '') + '; treat read latency below ~1 ms as cache hits, not disk latency.' + (run.plan && run.plan.readOnly ? '' : ' Writes use write-through and FlushFileBuffers, so they reflect the storage acknowledgement.'), 'warn'));
+    }
     doc.appendChild(s5);
 
     // 6. Iterations
@@ -1293,10 +1306,13 @@
       doc.appendChild(s6);
     }
 
-    // 7. Azure evidence and 8. request correlation (Azure targets only)
+    // 7. Azure evidence and 8. request correlation (Azure targets only); on-premises: what Windows measured
     if (!d.isFs) {
       doc.appendChild(azureSection('7', bundle, d, ctx));
       doc.appendChild(logsSection('8', bundle, d, ctx));
+    } else if (onprem) {
+      const so = R.op.runSection(bundle, d);
+      if (so) doc.appendChild(so);
     }
     // 9. Network & environment
     doc.appendChild(environmentSection('9', run, d, bundle));
@@ -2750,9 +2766,10 @@
       const getLogs = r.azureLogsGzB64 ? gunzip(r.azureLogsGzB64).then(function (b) { return JSON.parse(utf8(b)); }) : Promise.resolve(r.azureLogs);
       const getClassic = r.classicLogsGzB64 ? gunzip(r.classicLogsGzB64).then(function (b) { return JSON.parse(utf8(b)); }) : Promise.resolve(r.classicLogs || null);
       const getActivity = r.azureActivityGzB64 ? gunzip(r.azureActivityGzB64).then(function (b) { return JSON.parse(utf8(b)); }) : Promise.resolve(r.azureActivity || null);
-      return Promise.all([getRun, getLogs, getClassic, getActivity]).then(function (res) {
+      const getOnprem = r.onpremGzB64 ? gunzip(r.onpremGzB64).then(function (b) { return JSON.parse(utf8(b)); }) : Promise.resolve(r.onprem || null);
+      return Promise.all([getRun, getLogs, getClassic, getActivity, getOnprem]).then(function (res) {
         const bytes = res[0];
-        const bundle = { runId: r.runId, runSha256: r.runSha256, run: JSON.parse(utf8(bytes)), azureMetrics: r.azureMetrics, azureLogs: res[1], classicLogs: res[2], azureActivity: res[3], notes: r.notes, azureResource: r.azureResource, verified: null, rawBytes: bytes };
+        const bundle = { runId: r.runId, runSha256: r.runSha256, run: JSON.parse(utf8(bytes)), azureMetrics: r.azureMetrics, azureLogs: res[1], classicLogs: res[2], azureActivity: res[3], onprem: res[4], notes: r.notes, azureResource: r.azureResource, verified: null, rawBytes: bytes };
         bundles[i] = bundle;
         return PL.sha256Hex(bytes).then(function (hex) { bundle.verified = hex === r.runSha256; }).catch(function () { bundle.verified = null; });
       });
@@ -2795,6 +2812,12 @@
     if (run.minutes && run.minutes.length) add('minutes.csv', function () { PL.download(run.runId + '-minutes.csv', R.minutesCsv(run), 'text/csv'); });
     if (run.events) add('events.csv', function () { PL.download(run.runId + '-events.csv', PL.csv(run.events, [{ label: 'utc', value: function (e) { return e.utc; } }, { label: 'attempt', value: function (e) { return e.attempt; } }, { label: 'type', value: function (e) { return e.type; } }, { label: 'label', value: function (e) { return e.label; } }, { label: 'text', value: function (e) { return e.text; } }]), 'text/csv'); });
     if (bundle.classicLogs && PL.logRows(bundle.classicLogs).length) add('storage-analytics-logs.json', function () { PL.download(run.runId + '-storage-analytics-logs.json', JSON.stringify(bundle.classicLogs), 'application/json'); });
+    const opDoc = R.op ? R.op.doc(bundle) : null;
+    if (opDoc) {
+      add('perfmon-counters.csv', function () { PL.download(run.runId + '-perfmon-counters.csv', R.op.pdhCsv(opDoc, run), 'text/csv'); });
+      if (opDoc.files && (opDoc.files.events || []).length) add('file-events.csv', function () { PL.download(run.runId + '-file-events.csv', R.op.eventsCsv(opDoc, run), 'text/csv'); });
+      if (bundle.onprem) add('onprem.json', function () { PL.download(run.runId + '-onprem.json', JSON.stringify(bundle.onprem), 'application/json'); });
+    }
     return bar;
   };
 

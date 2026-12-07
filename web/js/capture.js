@@ -22,39 +22,48 @@
     UPLOAD: { title: 'Bulk upload', text: 'The application uploads a batch of documents.', focus: 'upload', icon: 'upload', example: 'For example 25 to 50 documents of different sizes.',
       todo: 'Upload the batch of test documents through the application (for example 25 to 50 files of different sizes) and wait until it confirms every upload.',
       records: 'Put Blob for each smaller file; Put Block for each part of a large file, then Put Block List to save it.', plan: { unit: 'files', label: 'files to upload' },
-      question: 'How fast does the application upload a batch of documents?', metrics: ['upload throughput', 'files and sizes', 'time per file from first byte to commit', 'Put Blob and Put Block times', 'failed uploads'] },
+      question: 'How fast does the application upload a batch of documents?', metrics: ['upload throughput', 'files and sizes', 'time per file from first byte to commit', 'Put Blob and Put Block times', 'failed uploads'],
+      op: { records: 'New files in the folder (file events) and the bytes written to the storage, with the latency of each write', metrics: ['new files', 'bytes written', 'write latency per I/O'] } },
     DOWNLOAD: { title: 'Bulk download', was: ['Bulk retrieval'], text: 'The application downloads or opens (views) a batch of documents.', focus: 'download', icon: 'download', example: 'For example 10 to 20 documents.',
       todo: 'Download or open (view) the test documents through the application (for example 10 to 20 documents), one after another or as a batch.',
       records: 'Get Blob for each document downloaded or viewed (to Azure Storage they are the same request), with the bytes sent; large documents can be read in several ranges.', plan: { unit: 'documents', label: 'documents to download' },
-      question: 'How fast does the application download or open documents?', metrics: ['download throughput', 'documents and sizes', 'time per read', 'small reads', 'failed reads'] },
+      question: 'How fast does the application download or open documents?', metrics: ['download throughput', 'documents and sizes', 'time per read', 'small reads', 'failed reads'],
+      op: { records: 'Bytes read from the storage, reads per second and the latency of each read (reads the Windows cache answers never reach the storage)', metrics: ['bytes read', 'reads per second', 'read latency per I/O'] } },
     MODIFY: { title: 'Bulk modify', text: 'The application saves changes to documents that are already stored: new content (an edit or a new version) or new properties.', focus: 'modify', icon: 'edit', example: 'For example editing and saving 10 to 20 documents.',
-      todo: 'Open, change and save the test documents through the application (for example 10 to 20), or change their properties: each save replaces a document that is already in the storage account.',
+      todo: 'Open, change and save the test documents through the application (for example 10 to 20), or change their properties: each save replaces a document that is already stored.',
       records: 'Put Blob (or Put Block and Put Block List) on a document that was there before, or Set Blob Metadata or Properties for a change of its properties. With blob versioning on, Azure keeps the previous content as a version.', plan: { unit: 'documents', label: 'documents to modify' },
-      question: 'How fast does the application save changes to existing documents?', metrics: ['documents updated', 'time per save, first byte to commit', 'data written', 'property changes', 'versions', 'failed saves'] },
+      question: 'How fast does the application save changes to existing documents?', metrics: ['documents updated', 'time per save, first byte to commit', 'data written', 'property changes', 'versions', 'failed saves'],
+      op: { records: 'Files changed (new content; a save through a temporary file counts once, attribute changes alone are not counted) and the bytes written', metrics: ['files changed', 'bytes written', 'write latency per I/O'] } },
     RENAME: { title: 'Bulk rename', text: 'The application renames (or moves) documents.', focus: 'rename', icon: 'rename', example: 'For example renaming 10 documents.',
       todo: 'Rename (or move) the test documents in the application (for example 10).',
       records: 'Blob storage has no rename: Copy Blob to the new name, then Delete Blob of the old one (with a hierarchical namespace, one Rename request). If the application keeps document names in its own database, a rename changes nothing in Azure Storage.', plan: { unit: 'documents', label: 'documents to rename' },
-      question: 'How fast does the application rename documents?', metrics: ['documents renamed', 'time per rename, copy to delete', 'how each rename was done', 'failed renames'] },
+      question: 'How fast does the application rename documents?', metrics: ['documents renamed', 'time per rename, copy to delete', 'how each rename was done', 'failed renames'],
+      op: { records: 'Files renamed; on a share, the SMB metadata requests', metrics: ['files renamed', 'SMB metadata requests (on a share)'] } },
     CONCUR: { title: 'Concurrent operations', text: 'Several users upload and retrieve documents through the application at the same time.', focus: 'concurrency', icon: 'entra-users', example: 'For example 2 or 3 users at once, one with a large document.',
       todo: 'Let two or three users upload and retrieve documents through the application at the same time, one of them with a large document.',
       records: 'Requests from several users that overlap in time: the tool counts how many were running at once and whether Azure throttled any.',
-      question: 'Does the application hold up when several users work at the same time?', metrics: ['requests in flight', 'throughput under load', 'response time under load', 'throttling'] },
+      question: 'Does the application hold up when several users work at the same time?', metrics: ['requests in flight', 'throughput under load', 'response time under load', 'throttling'],
+      op: { records: 'The peak of I/Os waiting at once (queue length) and the latency under that load', metrics: ['queue length', 'latency under load', 'throughput'] } },
     IOPS: { title: 'Many small operations (IOPS)', text: 'The application makes many small requests: searches, properties, thumbnails, small reads.', focus: 'iops', icon: 'ops', example: 'For example browsing, previews and searches.',
       todo: 'Browse folders, open previews and run searches quickly in the application: many small requests in a short time.',
       records: 'Many small Get Blob, Get Blob Properties and List Blobs requests: the tool counts them per second.',
-      question: 'How many requests per second does the application make?', metrics: ['requests per second (peak, p95, average)', 'busiest second', 'share of small requests', 'request time'] },
+      question: 'How many requests per second does the application make?', metrics: ['requests per second (peak, p95, average)', 'busiest second', 'share of small requests', 'request time'],
+      op: { records: 'I/Os per second: the peak, the average and the average while busy', metrics: ['I/Os per second: peak, average and while busy'] } },
     LAT: { title: 'Response time (latency)', text: 'How long each request of the application takes, typically and at worst.', focus: 'latency', icon: 'stopwatch', example: 'Any use of the application: every request is timed.',
       todo: 'Use the application as usual: every request it makes is timed, so no special action is needed.',
       records: 'The duration of every request (DurationMs) and the part Azure Storage spent processing it (ServerLatencyMs).',
-      question: 'How long does each request of the application take?', metrics: ['request time p50, p95 and p99', 'Azure Storage processing time', 'network and transfer share', 'time per operation'] },
+      question: 'How long does each request of the application take?', metrics: ['request time p50, p95 and p99', 'Azure Storage processing time', 'network and transfer share', 'time per operation'],
+      op: { records: 'Latency per I/O, reads and writes, typical and peak', metrics: ['read and write latency per I/O', 'typical and peak'] } },
     META: { title: 'Listing, search and properties', text: 'Folder listings, searches and property reads by the application.', focus: 'lookup', icon: 'search', example: 'For example opening folders and reading document properties.',
       todo: 'Open folders, search for documents and view their properties in the application.',
       records: 'List Blobs, Get Blob Properties, Get Blob Metadata and similar requests, each timed.',
-      question: 'How quickly do listings, searches and property reads answer?', metrics: ['requests by operation', 'time per request', 'Azure Storage processing time', 'failed requests'] },
+      question: 'How quickly do listings, searches and property reads answer?', metrics: ['requests by operation', 'time per request', 'Azure Storage processing time', 'failed requests'],
+      op: { records: 'On a share, the SMB metadata requests (open, list, properties) per second', metrics: ['SMB metadata requests per second (on a share)'] } },
     DEL: { title: 'Bulk delete', was: ['Delete and clean-up'], text: 'The application deletes documents.', focus: 'delete', icon: 'delete', example: 'For example removing 10 to 20 test documents.',
       todo: 'Delete the test documents in the application (for example 10 to 20).',
       records: 'Delete Blob for each document removed; the delete that completes a rename counts as part of the rename.', plan: { unit: 'documents', label: 'documents to delete' },
-      question: 'How quickly does the application delete documents?', metrics: ['documents deleted', 'time per delete', 'failed deletes'] },
+      question: 'How quickly does the application delete documents?', metrics: ['documents deleted', 'time per delete', 'failed deletes'],
+      op: { records: 'Files deleted', metrics: ['files deleted'] } },
     MIX: { title: 'Mixed workload', text: 'Normal use of the application: everything it does on the storage account.', focus: 'mixed' },
     OTHER: { title: 'Other activity', text: 'Any activity on the storage account in the window.', focus: 'mixed' }
   };
@@ -891,6 +900,7 @@
 
   R.renderCapture = function (root, bundle, ctx) {
     ctx = ctx || {};
+    if (bundle.run.storage === 'onprem' && R.op) return R.op.renderCapture(root, bundle, ctx);
     R._charts = [];
     R._secNo = 0;
     const run = bundle.run, D = data(bundle), info = R.tcInfo(run), act = bundle.azureActivity || {};
@@ -908,6 +918,7 @@
       generated: ctx.generatedUtc,
       meta: [['Capture ID', run.runId], ['Window (local)', PL.local(run.startUtc) + ' \u2192 ' + PL.local(run.endUtc)], ['Window (UTC)', PL.utc(run.startUtc) + ' \u2192 ' + PL.utc(run.endUtc)],
         ['Duration', PL.dur(run.durationMs) + (run.window && run.window.source === 'live' ? ' (live capture)' : ' (time window)')], ['Storage account', (run.target && run.target.accountName) || '-'], ['Requests counted', f.text || 'Every caller']]
+          .concat(run.onprem && run.onprem.path ? [['On-premises storage', (run.onprem.kindText || 'Folder') + ': ' + run.onprem.path]] : [])
     }));
     if (ctx.toolbar) doc.appendChild(ctx.toolbar);
     const A = R.captureAssess(bundle);
@@ -920,6 +931,7 @@
       s.appendChild(card('Capture', kv(captureKv(run, act))));
       doc.appendChild(s);
       doc.appendChild(X.azureSection('2', bundle, d, ctx));
+      if (R.op && R.op.doc(bundle)) doc.appendChild(R.op.captureSection(bundle));
       doc.appendChild(X.conclusionSection(A));
       doc.appendChild(methodSection(bundle, A, ctx));
       doc.appendChild(X.footer(ctx.data));
@@ -1199,6 +1211,7 @@
 
     doc.appendChild(X.azureSection('10', bundle, d, ctx));
     doc.appendChild(X.logsSection('11', bundle, d, ctx));
+    if (R.op && R.op.doc(bundle)) doc.appendChild(R.op.captureSection(bundle));
     doc.appendChild(X.conclusionSection(A));
     doc.appendChild(methodSection(bundle, A, ctx));
     doc.appendChild(X.footer(ctx.data));

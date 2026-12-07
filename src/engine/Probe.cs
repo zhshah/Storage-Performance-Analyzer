@@ -73,6 +73,8 @@ namespace BlobPerfLab
         public string fsKind;
         public long fsFreeBytes = -1;
         public long fsTotalBytes = -1;
+        public OnPremInfo fsInfo;
+        public List<Dictionary<string, object>> fsCounters;   // which Windows counters exist for the folder (full probe)
     }
 
     public static class Probe
@@ -391,28 +393,45 @@ namespace BlobPerfLab
         {
             r.fsPath = t.fsPath;
             r.target = t.fsPath;
+            OnPremInfo info = null;
+            try { info = OnPremInfo.DescribeWithin(t.fsPath, true, 20000); }
+            catch (Exception ex) { r.notes.Add("What the path is could not be read: " + BlobRest.Flatten(ex)); }
+            if (info != null)
+            {
+                if (t.fsInfo != null && t.fsInfo.detail != null && string.Equals(t.fsInfo.path, info.path, StringComparison.OrdinalIgnoreCase)) info.detail = t.fsInfo.detail;
+                r.fsInfo = info;
+                r.fsKind = info.kindText + (string.IsNullOrEmpty(info.fileSystem) ? "" : " (" + info.fileSystem + ")");
+                r.fsFreeBytes = info.freeBytes;
+                r.fsTotalBytes = info.totalBytes;
+                foreach (var n in info.notes) r.notes.Add(n);
+            }
             r.fsExists = Directory.Exists(t.fsPath);
             if (!r.fsExists)
             {
                 r.notes.Add("The path does not exist or is not accessible to " + Environment.UserDomainName + "\\" + Environment.UserName + ".");
                 return;
             }
-            try
+            if (r.fsFreeBytes < 0)
             {
-                ulong free, total, totalFree;
-                if (GetDiskFreeSpaceEx(t.fsPath, out free, out total, out totalFree)) { r.fsFreeBytes = (long)free; r.fsTotalBytes = (long)total; }
+                try
+                {
+                    ulong free, total, totalFree;
+                    if (GetDiskFreeSpaceEx(t.fsPath, out free, out total, out totalFree)) { r.fsFreeBytes = (long)free; r.fsTotalBytes = (long)total; }
+                }
+                catch { }
             }
-            catch { }
-            if (t.fsPath.StartsWith(@"\\", StringComparison.Ordinal))
+            if (info != null && (info.kind == "smb" || info.kind == "nfs") && !string.IsNullOrEmpty(info.server))
             {
-                r.fsKind = "UNC share (SMB)";
-                string host = t.fsPath.Substring(2).Split('\\')[0];
+                // The network path to the file server: name resolution, then TCP connects to its SMB (445) or NFS (2049) port.
+                string host = info.server;
+                int port = info.kind == "nfs" ? 2049 : 445;
                 r.host = host;
-                r.port = 445;
+                r.port = port;
                 try
                 {
                     var sw = Stopwatch.StartNew();
-                    var addrs = Dns.GetHostAddresses(host);
+                    IPAddress parsed;
+                    var addrs = IPAddress.TryParse(host, out parsed) ? new[] { parsed } : Dns.GetHostAddresses(host);
                     r.dnsMs = Clock.R3(sw.Elapsed.TotalMilliseconds);
                     foreach (var a in addrs) r.addresses.Add(a.ToString());
                     var ip = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addrs[0];
@@ -422,26 +441,17 @@ namespace BlobPerfLab
                         using (var tc = new TcpClient(ip.AddressFamily))
                         {
                             var s2 = Stopwatch.StartNew();
-                            var task = tc.ConnectAsync(ip, 445);
-                            if (!task.Wait(5000)) { r.notes.Add("TCP 445 connect timed out."); break; }
+                            var task = tc.ConnectAsync(ip, port);
+                            if (!task.Wait(5000)) { r.notes.Add("TCP " + port + " connect timed out."); break; }
                             r.tcpMs.Add(Clock.R3(s2.Elapsed.TotalMilliseconds));
                             var le = tc.Client.LocalEndPoint as IPEndPoint;
                             if (le != null && r.localAddress == null) r.localAddress = le.Address.ToString();
                         }
                     }
                 }
-                catch (Exception ex) { r.notes.Add("SMB host probe failed: " + BlobRest.Flatten(ex)); }
+                catch (Exception ex) { r.notes.Add((info.kind == "nfs" ? "NFS" : "SMB") + " server probe failed: " + BlobRest.Flatten(ex)); }
             }
-            else
-            {
-                try
-                {
-                    var di = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(t.fsPath)));
-                    r.fsKind = di.DriveType + " drive (" + di.DriveFormat + ")";
-                    if (di.DriveType == DriveType.Network) r.notes.Add("Mapped network drive: SMB to the backing array.");
-                }
-                catch { r.fsKind = "local path"; }
-            }
+            if (full && info != null) r.fsCounters = OnPremMonitor.Check(info);
             if (!full) return;
             // Read-only access checks: list the folder, then read the first 64 KiB of a file that is already there.
             var pl = new PermCheck();

@@ -116,7 +116,7 @@ $WebRoot = Join-Path $AppRoot 'web'
 $EngineDir = Join-Path $AppRoot 'src\engine'
 if (-not $DataPath) { $DataPath = Join-Path $AppRoot 'data' }
 $DataPath = [System.IO.Path]::GetFullPath($DataPath)
-$HostVersion = '1.6.0'
+$HostVersion = '1.7.0'
 $ProductName = 'Azure Storage Performance Analyzer'
 
 function Write-Banner([string]$Text, [ConsoleColor]$Color = 'Cyan') { Write-Host $Text -ForegroundColor $Color }
@@ -521,6 +521,102 @@ function Get-RunEnvironmentJson([string]$BlobHost) {
     return ($info | ConvertTo-Json -Depth 6 -Compress)
 }
 
+# ---------------------------------------------------------------- on-premises storage evidence
+# What only the storage and SMB cmdlets tell about a folder: the disk behind a local volume (model, bus, media, sectors,
+# Storage Spaces layout), the volume (file system, cluster size), and for a share the SMB client settings and, in an
+# elevated session, the connection itself (dialect, signing, encryption, multichannel). Read-only; cached per path.
+$script:OnPremDetailCache = @{}
+
+function Get-OnPremDetail([string]$Path) {
+    if (-not $Path -or -not $Path.Trim()) { return $null }
+    $full = $Path.Trim()
+    try { $full = [System.IO.Path]::GetFullPath($full) } catch { return $null }
+    $key = $full.ToLowerInvariant()
+    $hit = $script:OnPremDetailCache[$key]
+    if ($hit -and ([DateTime]::UtcNow - $hit.at).TotalMinutes -lt 10) { return $hit.json }
+    $d = [ordered]@{}
+    $d.collectedUtc = [DateTime]::UtcNow.ToString('o')
+    $isUnc = $full.StartsWith('\\')
+    $drive = $null
+    if (-not $isUnc -and $full.Length -ge 2 -and $full[1] -eq ':') { $drive = $full.Substring(0, 1).ToUpperInvariant() }
+    $mapped = $null
+    if ($drive) {
+        try { $ld = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($drive):'" -ErrorAction Stop; if ($ld.DriveType -eq 4) { $mapped = [string]$ld.ProviderName } } catch { }
+    }
+    $isAdmin = $false
+    try { $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { }
+    $d.elevated = $isAdmin
+    if ($drive -and -not $mapped) {
+        try {
+            $vol = Get-Volume -DriveLetter $drive -ErrorAction Stop
+            $d.volume = [ordered]@{ fileSystem = [string]$vol.FileSystemType; label = [string]$vol.FileSystemLabel; allocationUnitBytes = [long]$vol.AllocationUnitSize; sizeBytes = [long]$vol.Size; freeBytes = [long]$vol.SizeRemaining; health = [string]$vol.HealthStatus; driveType = [string]$vol.DriveType; dedupMode = [string]$vol.DedupMode }
+        }
+        catch { $d.volumeError = $_.Exception.Message }
+        try {
+            $part = Get-Partition -DriveLetter $drive -ErrorAction Stop
+            $disk = Get-Disk -Number $part.DiskNumber -ErrorAction Stop
+            $d.disk = [ordered]@{ number = [int]$disk.Number; model = ([string]$disk.FriendlyName).Trim(); bus = [string]$disk.BusType; sizeBytes = [long]$disk.Size; partitionStyle = [string]$disk.PartitionStyle; health = [string]$disk.HealthStatus; logicalSectorBytes = [int]$disk.LogicalSectorSize; physicalSectorBytes = [int]$disk.PhysicalSectorSize; clustered = [bool]$disk.IsClustered; boot = [bool]$disk.IsBoot }
+            try {
+                $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.DeviceId -eq [string]$disk.Number } | Select-Object -First 1
+                if ($pd) { $d.disk.mediaType = [string]$pd.MediaType; $d.disk.spindleSpeed = [string]$pd.SpindleSpeed; $d.disk.firmware = [string]$pd.FirmwareVersion }
+            }
+            catch { }
+            if ([string]$disk.BusType -eq 'Spaces') {
+                try {
+                    $vd = Get-VirtualDisk -ErrorAction Stop | Where-Object { $_.UniqueId -eq $disk.UniqueId } | Select-Object -First 1
+                    if ($vd) { $d.virtualDisk = [ordered]@{ name = [string]$vd.FriendlyName; resiliency = [string]$vd.ResiliencySettingName; columns = [int]$vd.NumberOfColumns; interleaveBytes = [long]$vd.Interleave; provisioning = [string]$vd.ProvisioningType } }
+                }
+                catch { }
+            }
+        }
+        catch { $d.diskError = $_.Exception.Message }
+    }
+    $unc = if ($isUnc) { $full } elseif ($mapped) { $mapped } else { $null }
+    if ($unc) {
+        $parts = $unc.TrimStart('\').Split('\')
+        $server = $parts[0]
+        $share = if ($parts.Count -gt 1) { $parts[1] } else { '' }
+        $d.share = [ordered]@{ server = $server; share = $share; mappedAs = $(if ($mapped) { "$($drive):" } else { $null }) }
+        $sameServer = { param($n) $n = [string]$n; $n -eq $server -or $n.Split('.')[0] -eq $server.Split('.')[0] }
+        try {
+            $cfg = Get-SmbClientConfiguration -ErrorAction Stop
+            $d.smbClient = [ordered]@{ requireSigning = [bool]$cfg.RequireSecuritySignature; enableSigning = [bool]$cfg.EnableSecuritySignature; multichannel = [bool]$cfg.EnableMultiChannel; bandwidthThrottling = -not [bool]$cfg.DisableBandwidthThrottling; largeMtu = [bool]$cfg.EnableLargeMtu; directoryCacheLifetimeSec = [int]$cfg.DirectoryCacheLifetime; fileInfoCacheLifetimeSec = [int]$cfg.FileInfoCacheLifetime; sessionTimeoutSec = [int]$cfg.SessionTimeout }
+        }
+        catch { }
+        try {
+            $conn = @(Get-SmbConnection -ErrorAction Stop | Where-Object { $_.ShareName -eq $share -and (& $sameServer $_.ServerName) })
+            if ($conn.Count) { $c = $conn[0]; $d.smbConnection = [ordered]@{ dialect = [string]$c.Dialect; signed = [bool]$c.Signed; encrypted = [bool]$c.Encrypted; continuouslyAvailable = [bool]$c.ContinuouslyAvailable; redirected = [bool]$c.Redirected; opens = [int]$c.NumOpens } }
+            else { $d.smbConnectionNote = 'No SMB connection to this share yet: Windows opens one at first use.' }
+        }
+        catch { $d.smbConnectionNote = $(if ($isAdmin) { $_.Exception.Message } else { 'The dialect, signing and encryption of the connection need an elevated PowerShell (Get-SmbConnection).' }) }
+        try {
+            $mc = @(Get-SmbMultichannelConnection -ErrorAction Stop | Where-Object { & $sameServer $_.ServerName })
+            if ($mc.Count) { $d.smbMultichannel = @($mc | ForEach-Object { [ordered]@{ clientIp = [string]$_.ClientIpAddress; serverIp = [string]$_.ServerIpAddress; rss = [bool]$_.ClientRSSCapable; rdma = [bool]$_.ClientRdmaCapable; linkSpeedBps = [long]$_.ClientLinkSpeed } }) }
+        }
+        catch { }
+        if (Get-Command Get-NfsClientConfiguration -ErrorAction SilentlyContinue) {
+            try {
+                $nfs = Get-NfsClientConfiguration -ErrorAction Stop
+                $d.nfsClient = [ordered]@{ transport = [string]$nfs.TransportProtocol; mountType = [string]$nfs.MountType; readBufferBytes = [long]$nfs.ReadBufferSize; writeBufferBytes = [long]$nfs.WriteBufferSize; caseSensitive = [bool]$nfs.CaseSensitiveLookup }
+            }
+            catch { }
+        }
+        $mountExe = Join-Path $env:SystemRoot 'System32\mount.exe'
+        if (Test-Path $mountExe) {
+            try {
+                $lines = @(& $mountExe 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+                $at = -1
+                for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -like "*\\$server\$share*") { $at = $i; break } }
+                if ($at -ge 0) { $d.nfsMount = ($lines[$at..([Math]::Min($lines.Count - 1, $at + 12))] -join ' | ') }
+            }
+            catch { }
+        }
+    }
+    $json = $d | ConvertTo-Json -Depth 5 -Compress
+    $script:OnPremDetailCache[$key] = @{ at = [DateTime]::UtcNow; json = $json }
+    return $json
+}
+
 # ---------------------------------------------------------------- HTTP plumbing
 $MimeTypes = @{
     '.html' = 'text/html; charset=utf-8'; '.js' = 'application/javascript; charset=utf-8'; '.css' = 'text/css; charset=utf-8'
@@ -810,6 +906,14 @@ function Invoke-Route($Context) {
         '^/api/((run|recorder|capture)/start|capture/create)$' {
             $extras.envJson = Get-RunEnvironmentJson -BlobHost ($engine.AzureHost())
         }
+        '^/api/targets/fs$' {
+            try { $extras.onpremJson = Get-OnPremDetail ([string](Get-JsonField $body 'fsPath')) } catch { }
+        }
+        '^/api/capture/start$' {
+            if ((Get-JsonField $body 'storage') -in @('onprem', 'both')) {
+                try { $extras.onpremJson = Get-OnPremDetail ([string](Get-JsonField $body 'onpremPath')) } catch { }
+            }
+        }
         '^/api/(runs/[^/]+/azure-metrics|azure/inspect|azure/locate|azure/readiness|azure/monitoring|azure/metrics-peek|capture/live)$' {
             $tok = Get-AzToken 'https://management.azure.com/'
             if ($tok) { $extras.armToken = $tok.Token }
@@ -919,7 +1023,7 @@ function Connect-HeadlessTarget($Info) {
         if (-not $path) { $path = [string](Get-SettingValue $s 'fsPath') }
         if (-not $path) { throw 'The plan reads on-premises files, but no folder is known: save the plan again on the Run page while that folder is connected.' }
         $label = [string](Get-SettingValue $s 'fsLabel')
-        $null = Invoke-Engine 'POST' '/api/targets/fs' (ConvertTo-EngineJson @{ fsPath = $path; label = $(if ($label) { $label } else { 'On-premises storage' }) }) $null
+        $null = Invoke-Engine 'POST' '/api/targets/fs' (ConvertTo-EngineJson @{ fsPath = $path; label = $(if ($label) { $label } else { 'On-premises storage' }) }) @{ onpremJson = (Get-OnPremDetail $path) }
         return "on-premises folder $path"
     }
     $acct = if ($src) { [BlobPerfLab.Json]::Str($src, 'accountName', $null) } else { $null }

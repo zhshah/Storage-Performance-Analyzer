@@ -71,6 +71,7 @@ namespace BlobPerfLab
         public string clientLocation;
         public string notes;
         public string customer;
+        public string fsCache = "bypass";      // on-premises reads: bypass (unbuffered, from the storage) | use (through the Windows cache)
         public string sweep = "";            // "" | concurrency | blockSize: one iteration per value in sweepValues
         public List<double> sweepValues = new List<double>();
         public Dictionary<string, object> planning;   // linkMbps, migrateTB, loadMultiplier from Settings, for the report's estimates
@@ -185,6 +186,7 @@ namespace BlobPerfLab
             p.clientLocation = Json.Str(d, "clientLocation", "");
             p.notes = Json.Str(d, "notes", "");
             p.customer = Json.Str(d, "customer", "");
+            p.fsCache = Json.Str(d, "fsCache", "bypass") == "use" ? "use" : "bypass";
             p.planning = Positive(Json.Obj(Json.Get(d, "planning")), "linkMbps", "migrateTB", "loadMultiplier");
             p.targets = Positive(Json.Obj(Json.Get(d, "targets")), "uploadMiBps", "downloadMiBps", "latencyP95Ms", "iopsMin");
             p.sweep = p.flat ? "" : Json.Str(d, "sweep", "");
@@ -351,6 +353,8 @@ namespace BlobPerfLab
         public string envJson;
         public Dictionary<string, object> azure;
         public SystemSampler sampler;
+        public OnPremMonitor onprem;          // Windows performance counters of an on-premises target
+        public volatile bool fsCacheFallback; // the storage refused unbuffered reads, so reads went through the Windows cache
         public string startUtc, endUtc, error;
         public readonly List<WorkItem> readSet = new List<WorkItem>();   // blobs or files the small-object modes read
         public readonly List<string> warnings = new List<string>();
@@ -463,6 +467,7 @@ namespace BlobPerfLab
                     c.probe.nicSpeedBps = c.sampler.NicSpeedBps;
                 }
                 samplerTask = SampleLoop(c, samplerCts.Token);
+                if (c.target.kind == "fs") { StartCounters(c); ReserveThreads(c); }
 
                 if (c.plan.warmup && c.plan.mode != "latency")
                 {
@@ -532,6 +537,12 @@ namespace BlobPerfLab
                 try { await samplerTask.ConfigureAwait(false); }
                 catch { }
             }
+            if (c.onprem != null)
+            {
+                try { c.onprem.Stop(); }
+                catch { }
+                if (c.onprem.error != null) c.Log("warn", c.onprem.error);
+            }
             c.endUtc = c.clock.IsoAt(c.clock.Ms());
             c.phase = "done";
             c.message = "Run " + c.status;
@@ -541,8 +552,46 @@ namespace BlobPerfLab
         public static string Describe(TargetInfo t)
         {
             if (t == null) return "(none)";
-            if (t.kind == "fs") return "file system path " + t.fsPath;
+            if (t.kind == "fs") return (t.fsInfo != null ? t.fsInfo.Noun() + " " : "file system path ") + t.fsPath;
             return "Azure Blob " + t.accountName + "/" + t.container + " (" + t.authMode + ")";
+        }
+
+        // On-premises storage: the Windows performance counters of the volume or share, every 0.5 s for the whole run.
+        static void StartCounters(RunContext c)
+        {
+            var info = c.probe != null ? c.probe.fsInfo : null;
+            if (info == null) return;
+            c.target.fsInfo = info;
+            try
+            {
+                var mon = new OnPremMonitor(info, c.clock, 500, false);
+                mon.Start();
+                c.onprem = mon;
+                var sets = mon.Counters().Where(d => d.set != null).Select(d => d.set).Distinct().ToArray();
+                c.Log("info", "Recording Windows performance counters every 0.5 s for the " + info.Noun() + ": " + string.Join(", ", sets));
+            }
+            catch (Exception ex) { c.Log("warn", "Windows performance counters could not be recorded: " + BlobRest.Flatten(ex)); }
+            c.Log("info", c.plan.fsCache == "use"
+                ? "Reads go through the Windows file cache (as chosen): data read before can come from memory instead of the storage."
+                : "Reads bypass the Windows file cache (unbuffered, 4 KiB aligned), so the data comes from the storage itself.");
+        }
+
+        // Synchronous unbuffered reads (older runtimes, see AsyncUnbuffered) take a pool thread each while they run. The
+        // pool adds threads beyond its minimum only slowly, which would hold back a test with more parallel reads than
+        // that, so the minimum is raised to the run's parallelism (up to 512 IOPS workers) before it starts; .NET
+        // Framework then makes threads at once, as they are needed.
+        static void ReserveThreads(RunContext c)
+        {
+            var p = c.plan;
+            if (AsyncUnbuffered || p.fsCache == "use") return;
+            int top = p.sweep == "concurrency" && p.sweepValues.Count > 0 ? (int)p.sweepValues.Max() : 0;
+            int n = 1;
+            if (p.mode == "iops") n = top > 0 ? top : p.concurrency;
+            else if (p.mode != "latency") foreach (var v in p.vus) n += top > 0 ? top : v.concurrency;
+            int need = Math.Min(n + 64, IntPtr.Size == 8 ? 1100 : 320);
+            int w, io;
+            ThreadPool.GetMinThreads(out w, out io);
+            if (w < need) ThreadPool.SetMinThreads(need, io);
         }
 
         static async Task SampleLoop(RunContext c, CancellationToken token)
@@ -869,12 +918,135 @@ namespace BlobPerfLab
         }
 
         // ---------------- File-system (on-premises storage): existing files are read, never written ----------------
+        // Unbuffered reads (FILE_FLAG_NO_BUFFERING) skip the Windows file cache, so every byte comes from the storage,
+        // as with Azure, where nothing is cached on the client. They need sector-aligned offsets, lengths and memory.
+        // .NET 6 and later (PowerShell 7.2+) read asynchronously: FileStream asks for whole sectors and Windows returns
+        // what the file holds. Older runtimes (.NET Framework, so Windows PowerShell 5.1) cut an asynchronous read that
+        // passes the end of the file down to the bytes left, which are then not whole sectors and are refused; there the
+        // reads are synchronous, on a pool thread whose minimum the run raises to its parallelism (ReserveThreads).
+        const FileOptions NoBuffering = (FileOptions)0x20000000;
+        const int Sector = 4096;
+        static readonly bool AsyncUnbuffered = Environment.Version.Major >= 6;
+
+        sealed class AlignedBuffer : IDisposable
+        {
+            public readonly byte[] Buf;
+            public readonly int Offset;
+            System.Runtime.InteropServices.GCHandle pin;
+
+            public AlignedBuffer(int size)
+            {
+                Buf = new byte[size + Sector];
+                pin = System.Runtime.InteropServices.GCHandle.Alloc(Buf, System.Runtime.InteropServices.GCHandleType.Pinned);
+                long a = pin.AddrOfPinnedObject().ToInt64();
+                Offset = (int)((Sector - a % Sector) % Sector);
+            }
+
+            public void Dispose() { if (pin.IsAllocated) pin.Free(); }
+        }
+
+        static bool Unbuffered(RunContext c) { return c.plan.fsCache != "use" && !c.fsCacheFallback; }
+
+        // Counts n bytes just read unbuffered. False when a short read before the end (the file changed) left the
+        // position off a sector: the rest is then read through the cache.
+        static bool Took(RunContext c, StreamSink sink, AlignedBuffer ab, int n, HttpOutcome o, long length)
+        {
+            if (o.THdr < 0) o.THdr = c.clock.Ms();
+            sink.Write(ab.Buf, ab.Offset, n);
+            o.Bytes += n;
+            Interlocked.Add(ref c.wireDown, n);
+            return o.Bytes >= length || o.Bytes % Sector == 0;
+        }
+
+        static void SmallTook(RunContext c, HttpOutcome o, int n, long length)
+        {
+            if (n <= 0) return;
+            o.THdr = c.clock.Ms();
+            o.Bytes = Math.Min(n, length);
+        }
+
+        // ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_INVALID_FUNCTION: the file system does not do unbuffered reads.
+        static bool RefusesUnbuffered(Exception ex)
+        {
+            int hr = ex.HResult;
+            return ex is ArgumentException || ex is NotSupportedException || hr == unchecked((int)0x80070057) || hr == unchecked((int)0x80070032) || hr == unchecked((int)0x80070001);
+        }
+
+        static void CacheFallback(RunContext c, Exception ex)
+        {
+            lock (c.sync)
+            {
+                if (c.fsCacheFallback) return;
+                c.fsCacheFallback = true;
+            }
+            c.Log("warn", "This storage does not accept unbuffered reads (" + BlobRest.Flatten(ex) + "), so the test reads through the Windows file cache: data read before can come from memory instead of the storage.");
+        }
+
+        static async Task<string> ReadWhole(RunContext c, string source, HttpOutcome o, bool direct)
+        {
+            const int chunk = 1 << 20;
+            using (var sink = new StreamSink(c.plan.verify))
+            {
+                long tail = -1;
+                if (direct && AsyncUnbuffered)
+                {
+                    using (var ab = new AlignedBuffer(chunk))
+                    using (var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, FileOptions.Asynchronous | FileOptions.SequentialScan | NoBuffering))
+                    {
+                        long length = src.Length;
+                        while (o.Bytes < length)
+                        {
+                            int n = await src.ReadAsync(ab.Buf, ab.Offset, chunk, c.ct).ConfigureAwait(false);
+                            if (n <= 0) break;
+                            if (!Took(c, sink, ab, n, o, length)) { tail = o.Bytes; break; }
+                        }
+                    }
+                }
+                else if (direct)
+                {
+                    await Task.Run(() =>
+                    {
+                        using (var ab = new AlignedBuffer(chunk))
+                        using (var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, FileOptions.SequentialScan | NoBuffering))
+                        {
+                            long length = src.Length;
+                            while (o.Bytes < length)
+                            {
+                                c.ct.ThrowIfCancellationRequested();
+                                int n = src.Read(ab.Buf, ab.Offset, chunk);
+                                if (n <= 0) break;
+                                if (!Took(c, sink, ab, n, o, length)) { tail = o.Bytes; break; }
+                            }
+                        }
+                    }, c.ct).ConfigureAwait(false);
+                }
+                if (!direct || tail >= 0)
+                {
+                    var buf = new byte[chunk];
+                    using (var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, chunk, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                    {
+                        if (tail > 0) src.Position = tail;
+                        int n;
+                        while ((n = await src.ReadAsync(buf, 0, buf.Length, c.ct).ConfigureAwait(false)) > 0)
+                        {
+                            if (o.THdr < 0) o.THdr = c.clock.Ms();
+                            sink.Write(buf, 0, n);
+                            o.Bytes += n;
+                            Interlocked.Add(ref c.wireDown, n);
+                        }
+                    }
+                }
+                sink.Complete();
+                return sink.Sha256;
+            }
+        }
+
         static async Task<FileRecord> FsRead(RunContext c, VuPlan vu, WorkItem w, int it, string source)
         {
             var f = NewFile(c, vu, w, it, "read");
             f.source = source;
-            f.mode = "sequential read";
             f.dest = "(memory, discarded after hashing)";
+            bool direct = Unbuffered(c);
             int seq = Interlocked.Increment(ref c.seq);
             var o = new HttpOutcome();
             Interlocked.Increment(ref c.inflight);
@@ -883,27 +1055,25 @@ namespace BlobPerfLab
             string sha = null;
             try
             {
-                var buf = new byte[1 << 20];
-                using (var sink = new StreamSink(c.plan.verify))
+                Exception refused = null;
+                try { sha = await ReadWhole(c, source, o, direct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
                 {
-                    using (var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan))
-                    {
-                        int n;
-                        while ((n = await src.ReadAsync(buf, 0, buf.Length, c.ct).ConfigureAwait(false)) > 0)
-                        {
-                            if (o.THdr < 0) o.THdr = c.clock.Ms();
-                            await sink.WriteAsync(buf, n, c.ct).ConfigureAwait(false);
-                            o.Bytes += n;
-                            Interlocked.Add(ref c.wireDown, n);
-                        }
-                    }
-                    sink.Complete();
-                    sha = sink.Sha256;
+                    if (!direct || o.Bytes > 0 || !RefusesUnbuffered(ex)) throw;
+                    refused = ex;
+                }
+                if (refused != null)
+                {
+                    CacheFallback(c, refused);
+                    direct = false;
+                    sha = await ReadWhole(c, source, o, false).ConfigureAwait(false);
                 }
                 o.Status = 200;
             }
             catch (OperationCanceledException) { Interlocked.Decrement(ref c.inflight); throw; }
             catch (Exception ex) { o.Status = 0; o.Error = BlobRest.Flatten(ex); }
+            f.mode = direct ? "sequential read, unbuffered (Windows cache bypassed)" : "sequential read (through the Windows cache)";
             o.T1 = c.clock.Ms();
             Interlocked.Decrement(ref c.inflight);
             c.AddOp(Rec(seq, "measure", it, vu.index, w.index, "FsRead", source, o.Bytes, 0, o, 1, null), true);
@@ -977,6 +1147,47 @@ namespace BlobPerfLab
                 c.blob.SendAsync(c.blob.HeadBlobRequest(w.blob, crid), null, c.clock, c.ct, c.plan.timeoutSec * 1000, null)).ConfigureAwait(false);
         }
 
+        // One small read at a 4 KiB aligned offset. Unbuffered, the length asked of the storage is rounded up to whole
+        // sectors (a file that ends sooner returns what it holds); the bytes counted are the object size.
+        static async Task SmallReadOnce(RunContext c, string path, long offset, long length, HttpOutcome o, bool direct)
+        {
+            if (direct)
+            {
+                int alen = (int)((length + Sector - 1) / Sector * Sector);
+                if (AsyncUnbuffered)
+                {
+                    using (var ab = new AlignedBuffer(alen))
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, FileOptions.Asynchronous | FileOptions.RandomAccess | NoBuffering))
+                    {
+                        fs.Position = offset;
+                        SmallTook(c, o, await fs.ReadAsync(ab.Buf, ab.Offset, alen, c.ct).ConfigureAwait(false), length);
+                    }
+                    return;
+                }
+                await Task.Run(() =>
+                {
+                    using (var ab = new AlignedBuffer(alen))
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, FileOptions.RandomAccess | NoBuffering))
+                    {
+                        fs.Position = offset;
+                        SmallTook(c, o, fs.Read(ab.Buf, ab.Offset, alen), length);
+                    }
+                }, c.ct).ConfigureAwait(false);
+                return;
+            }
+            var buf = new byte[length];
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.RandomAccess))
+            {
+                fs.Position = offset;
+                int n;
+                while (o.Bytes < length && (n = await fs.ReadAsync(buf, (int)o.Bytes, (int)(length - o.Bytes), c.ct).ConfigureAwait(false)) > 0)
+                {
+                    if (o.THdr < 0) o.THdr = c.clock.Ms();
+                    o.Bytes += n;
+                }
+            }
+        }
+
         // length 0: read the file's attributes only (a metadata round trip on a share).
         static async Task<bool> FsSmall(RunContext c, string op, string path, int worker, long offset, long length)
         {
@@ -993,16 +1204,19 @@ namespace BlobPerfLab
                 }
                 else
                 {
-                    var buf = new byte[length];
-                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.RandomAccess))
+                    bool direct = Unbuffered(c);
+                    Exception refused = null;
+                    try { await SmallReadOnce(c, path, offset, length, o, direct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
                     {
-                        fs.Position = offset;
-                        int n;
-                        while (o.Bytes < length && (n = await fs.ReadAsync(buf, (int)o.Bytes, (int)(length - o.Bytes), c.ct).ConfigureAwait(false)) > 0)
-                        {
-                            if (o.THdr < 0) o.THdr = c.clock.Ms();
-                            o.Bytes += n;
-                        }
+                        if (!direct || o.Bytes > 0 || !RefusesUnbuffered(ex)) throw;
+                        refused = ex;
+                    }
+                    if (refused != null)
+                    {
+                        CacheFallback(c, refused);
+                        await SmallReadOnce(c, path, offset, length, o, false).ConfigureAwait(false);
                     }
                     Interlocked.Add(ref c.wireDown, o.Bytes);
                 }
