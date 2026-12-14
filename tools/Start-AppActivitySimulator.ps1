@@ -1100,7 +1100,10 @@ function Invoke-DownloadStep($Step) {
 
 function Invoke-ListingStep($Step) {
     Start-Step $Step ('the container, {0} folders, 2 searches by name, the properties of {1} documents and the metadata of {2}' -f $ListFolders.Count, $PropsRead.Count, $MetaRead.Count)
-    $specs = @(New-Spec 'GetContainerProperties' 'HEAD' '' 'restype=container' $null)
+    # A container SAS (-Auth Key) cannot authorise Get Container Properties (Azure answers 403), so it is asked for only
+    # with Microsoft Entra ID; the listing of the container's root stands for the container either way.
+    $specs = @()
+    if (-not $script:Sas) { $specs += New-Spec 'GetContainerProperties' 'HEAD' '' 'restype=container' $null }
     $specs += New-List '' '&delimiter=%2F'
     foreach ($f in $ListFolders) { $specs += New-List ($f + '/') '&delimiter=%2F&include=metadata' }
     $specs += New-List 'Invoices/INV-2026' ''

@@ -1852,7 +1852,8 @@
       r.addEventListener('change', function () { f.authMode = value; renderSecret(); });
       return h('label', { class: 'radio-card' }, r, ico(iconName, 22), h('div', null, h('b', null, title), h('span', null, text)));
     };
-    card.appendChild(h('div', { class: 'card-h' }, h('div', { class: 'card-h-ico' }, h('span', { class: 'tx-ico cloud' }, ico('storage-account', 24, 'Azure Storage account')), h('div', null, h('h2', null, 'Azure Blob Storage'), h('p', { class: 'sub' }, 'The storage account and container to evaluate.'))), cur ? tag('configured', 'ok') : tag('not configured')));
+    let status = cur ? tag('configured', 'ok') : tag('not configured');
+    card.appendChild(h('div', { class: 'card-h' }, h('div', { class: 'card-h-ico' }, h('span', { class: 'tx-ico cloud' }, ico('storage-account', 24, 'Azure Storage account')), h('div', null, h('h2', null, 'Azure Blob Storage'), h('p', { class: 'sub' }, 'The storage account and container to evaluate.'))), status));
     card.appendChild(h('div', { class: 'form cols2' },
       field('Storage account', inp(f.accountName, function (v) { f.accountName = v.trim().toLowerCase(); })),
       field('Container', inp(f.container, function (v) { f.container = v.trim().toLowerCase(); })),
@@ -1870,6 +1871,9 @@
         S.targets = await api('POST', '/api/targets/azure', body);
         settingsSave({ account: f.accountName, container: f.container, targetEndpoint: f.endpoint, targetAuth: f.authMode, targetLabel: f.label });
         renderNavStatus();
+        const saved = tag('configured', 'ok');
+        status.replaceWith(saved);
+        status = saved;
         await testTarget('azure', probeHost);
       } }),
       cur ? btn('Test again', { icon: 'refresh', onclick: function () { return testTarget('azure', probeHost); } }) : null,
@@ -1886,7 +1890,9 @@
     const probeHost = h('div', { class: 'mt' });
     const pathInput = inp(f.fsPath, function (v) { f.fsPath = v; }, { placeholder: '\\\\fileserver\\share\\perftest  or  E:\\PerfTest' });
     const info = cur && cur.fsInfo;
-    card.appendChild(h('div', { class: 'card-h' }, h('div', { class: 'card-h-ico' }, h('span', { class: 'tx-ico onprem' }, ico('file-share', 24)), h('div', null, h('h2', null, 'On-premises storage'), h('p', { class: 'sub' }, 'A local disk, an SMB share or NAS (\\\\server\\share), or an NFS mount: the storage the application uses today. It is tested like Azure, with the same tests, and during each test the tool records the Windows performance counters of the storage (latency, queue length, IOPS, throughput, busy time: what Performance Monitor shows). Use it on its own, or next to Azure to compare. The tool only reads files here: it never writes, changes or deletes anything.'))), cur ? tag(info && info.kindText ? info.kindText : 'configured', 'ok') : tag('not configured')));
+    let status = cur ? tag(info && info.kindText ? info.kindText : 'configured', 'ok') : tag('not configured');
+    const setStatus = function (text) { const n = tag(text, 'ok'); status.replaceWith(n); status = n; };
+    card.appendChild(h('div', { class: 'card-h' }, h('div', { class: 'card-h-ico' }, h('span', { class: 'tx-ico onprem' }, ico('file-share', 24)), h('div', null, h('h2', null, 'On-premises storage'), h('p', { class: 'sub' }, 'A local disk, an SMB share or NAS (\\\\server\\share), or an NFS mount: the storage the application uses today. It is tested like Azure, with the same tests, and during each test the tool records the Windows performance counters of the storage (latency, queue length, IOPS, throughput, busy time: what Performance Monitor shows). Use it on its own, or next to Azure to compare. The tool only reads files here: it never writes, changes or deletes anything.'))), status));
     card.appendChild(h('div', { class: 'form' },
       field('Folder path', h('div', { style: { display: 'flex', gap: '8px' } }, pathInput, btn('Browse', { icon: 'folder', onclick: function () { return pickFolder(f.fsPath, function (p) { f.fsPath = p; pathInput.value = p; }); } })), 'Choose the files to read on the Test files page (On-premises files). For counters that match the application, run the tool on the application server.'),
       field('Label', inp(f.label, function (v) { f.label = v; }))));
@@ -1896,7 +1902,10 @@
         S.targets = await api('POST', '/api/targets/fs', f);
         settingsSave({ fsPath: f.fsPath, fsLabel: f.label });
         renderNavStatus();
+        setStatus('configured');
         await testTarget('fs', probeHost);
+        const kind = S.probe.fs && S.probe.fs.fsInfo && S.probe.fs.fsInfo.kindText;
+        if (kind) setStatus(kind);
       } }),
       cur ? btn('Test again', { icon: 'refresh', onclick: function () { return testTarget('fs', probeHost); } }) : null,
       cur ? btn('Clear', { cls: 'ghost', onclick: async function () { S.targets = await api('POST', '/api/targets/clear', { kind: 'fs' }); S.probe.fs = null; route(); } }) : null));
