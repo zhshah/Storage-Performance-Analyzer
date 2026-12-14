@@ -338,7 +338,7 @@
   // time (TimeGenerated), from half a second before the Start to a second and a half after the Finish. Null before the
   // analysis.
   const COMMIT_APIS = ['PutBlob', 'PutBlockList', 'PutBlobFromURL', 'CopyBlob', 'CopyBlobFromURL', 'FlushFile'];
-  const PERIOD_ITEMS = { UPLOAD: 'files saved', DOWNLOAD: 'documents read', MODIFY: 'documents updated', RENAME: 'documents renamed', DEL: 'documents deleted', META: 'listing and property requests', CONCUR: 'requests', IOPS: 'requests', LAT: 'requests' };
+  const PERIOD_ITEMS = { UPLOAD: 'files saved', DOWNLOAD: 'documents read', MODIFY: 'documents saved', RENAME: 'documents renamed', DEL: 'documents deleted', META: 'listing and property requests', CONCUR: 'requests', IOPS: 'requests', LAT: 'requests' };
   R.capturePeriod = function (bundle, k, ivs) {
     const D = data(bundle);
     if (!D) return null;
@@ -376,7 +376,8 @@
         out.items = distinct(rd); out.bytes = sum(rd, 'bout'); out.dir = 'read';
         out.time = per(rd, 'per read request');
       } else if (k === 'MODIFY') {
-        const w = rows.filter(function (r) { return r.ok && ((r.kind === 'Upload' && COMMIT_APIS.indexOf(r.op) >= 0) || (r.kind === 'Change' && /^Set/.test(r.op))); });
+        // Content saves only, as on-premises storage counts changes there: a property or metadata change alone is no new content.
+        const w = rows.filter(function (r) { return r.ok && r.kind === 'Upload' && COMMIT_APIS.indexOf(r.op) >= 0; });
         out.items = distinct(w); out.bytes = sum(up, 'bin'); out.dir = 'write';
         out.time = fileTime('per save, first byte to commit') || per(w, 'per save request');
       } else if (k === 'DEL') {

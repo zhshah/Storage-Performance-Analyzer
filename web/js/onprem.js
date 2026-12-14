@@ -218,8 +218,10 @@
         if (!(t <= S.iopsPeak)) S.iopsPeak = t;
       }
     }
+    // % Idle Time can briefly exceed 100% (and so the busy share drop below 0): busy is kept within 0 to 100%.
+    const busyOf = function (idle) { return fin(idle) ? Math.min(100, Math.max(0, 100 - idle)) : NaN; };
     if (pre === 'vol') {
-      S.busy = 100 - g('vol.idle'); S.busyPeak = 100 - g('vol.idle', 'low');
+      S.busy = busyOf(g('vol.idle')); S.busyPeak = busyOf(g('vol.idle', 'low'));
       S.splitIo = g('vol.split'); S.freePct = g('vol.free', 'low');
     }
     if (pre === 'smb') {
@@ -231,7 +233,7 @@
       S.diskIops = g('disk.tr'); S.diskIopsPeak = g('disk.tr', 'peak'); S.diskBps = g('disk.b');
       S.diskLat = weighted(doc, W, 'disk.l', ['disk.tr']) * 1000;
       S.diskQueuePeak = g('disk.q', 'peak');
-      S.diskBusy = 100 - g('disk.idle'); S.diskBusyPeak = 100 - g('disk.idle', 'low');
+      S.diskBusy = busyOf(g('disk.idle')); S.diskBusyPeak = busyOf(g('disk.idle', 'low'));
       S.diskInstance = (OP.counter(doc, 'disk.tr') || {}).instance;
     }
     if (c['nic.rx'] || c['nic.tx']) {
@@ -534,7 +536,7 @@
       case 'CONCUR': return { value: 'queue ' + qn(S.queuePeak) + ' at peak', sub: PL.num(S.iopsPeak, 0) + ' I/Os per second peak \u00b7 latency ' + PL.ms(S.lat), rating: OP.rateLat(S.lat), seen: S.iopsPeak > 0 };
       case 'IOPS': return { value: PL.num(S.iopsPeak, 0) + ' I/Os per second (peak)', sub: 'average ' + PL.num((S.readIops || 0) + (S.writeIops || 0), 1) + ' \u00b7 ' + (S.activeMs > 0 ? 'while busy ' + PL.num(((S.reads || 0) + (S.writes || 0)) / (S.activeMs / 1000), 1) : 'no I/O counted'), rating: OP.rateLat(S.lat), seen: S.iopsPeak > 0 };
       case 'LAT': return { value: PL.ms(S.lat) + ' per I/O', sub: [rl, wl, 'peak ' + PL.ms(max0(S.readLatPeak, S.writeLatPeak))].filter(Boolean).join(' \u00b7 '), rating: OP.rateLat(S.lat), seen: S.lat > 0 };
-      case 'META': return { value: fin(S.meta) ? PL.num(S.metaPeak, 0) + ' metadata requests/s (peak)' : PL.int(f.new + f.change + f.rename + f.delete) + ' file events', sub: fin(S.metaOps) ? PL.int(S.metaOps) + ' SMB metadata requests (open, list, properties)' : 'folder listings and properties do not change files; on a share the SMB counters count them', rating: 'na', seen: S.metaOps > 0 || f.total > 0 };
+      case 'META': return { value: fin(S.meta) ? PL.num(S.metaPeak, 0) + ' metadata requests/s (peak)' : PL.int(f.new + f.change + f.rename + f.delete) + ' file events', sub: fin(S.metaOps) ? PL.int(S.metaOps) + ' SMB metadata requests (open, list, properties)' : 'folder listings and properties do not change files; on a share the SMB counters count them', rating: 'na', seen: S.metaOps > 0 || f.total > 0 ? true : fin(S.metaOps) ? false : null };
       default: return { value: PL.bytes((S.readBytes || 0) + (S.writeBytes || 0)) + ' moved', sub: [rd, wr].join(' \u00b7 '), rating: OP.rateLat(S.lat), seen: S.reads > 0 || S.writes > 0 };
     }
   }
@@ -567,7 +569,7 @@
       { label: 'Marked', value: function (x) { return x.marked ? PL.dur(x.ms) + (x.ivs.length > 1 ? ' in ' + x.ivs.length + ' periods' : '') : 'not marked (whole window)'; } },
       { label: 'Result', value: function (x) { return x.res.value; } },
       { label: 'Rating', render: function (x) { return R.rateChip(x.res.rating); }, value: function (x) { return x.res.rating; } },
-      { label: 'Details', value: function (x) { return x.res.sub + (x.res.seen ? '' : (x.res.sub ? ' \u00b7 ' : '') + 'nothing seen for this sub-test'); }, cls: 'wrap' }
+      { label: 'Details', value: function (x) { return x.res.sub + (x.res.seen !== false ? '' : (x.res.sub ? ' \u00b7 ' : '') + 'nothing seen for this sub-test'); }, cls: 'wrap' }
     ], list, { compact: true, sortable: false }));
     return sec;
   };
@@ -609,7 +611,8 @@
     A.verdict = { tone: tone, label: label, title: S.reads > 0 || S.writes > 0 ? PL.bytes(moved) + ' moved on the ' + noun + ' at ' + PL.ms(S.lat) + ' per I/O' : 'No storage I/O counted on the ' + noun, text: sent.join(' ') };
     if (P) A.points.push([P.tone, P.text]);
     if (fin(S.cacheHit) && S.cacheReads >= 10) A.points.push(['info', 'The Windows file cache answered ' + PL.pct(S.cacheHit, 0) + ' of the cached reads on this computer: reads it answers never reach the storage counters, so the storage did less work than ' + app + ' asked for.']);
-    subs.filter(function (x) { return x.marked && !x.res.seen; }).forEach(function (x) { A.points.push(['warn', x.t.title + ' was marked running for ' + PL.dur(x.ms) + ', but the counters and file events show none of its activity: check that ' + app + ' used ' + (info.path || 'this folder') + ' (and not another folder or a cache).']); });
+    // seen === null: the sub-test's activity cannot show in what Windows measures here (listings on a local disk).
+    subs.filter(function (x) { return x.marked && x.res.seen === false; }).forEach(function (x) { A.points.push(['warn', x.t.title + ' was marked running for ' + PL.dur(x.ms) + ', but the counters and file events show none of its activity: check that ' + app + ' used ' + (info.path || 'this folder') + ' (and not another folder or a cache).']); });
     if (f && f.status === 'unavailable') A.points.push(['warn', 'Windows could not watch the folder for changes (' + (f.error || 'not supported by this file system') + '): the file counts are missing, the counters are not.']);
     if (f && f.overflow) A.points.push(['warn', 'Windows dropped change notifications ' + PL.int(f.overflow) + ' time(s) (its buffer overflowed): the file counts are a lower bound.']);
     if (!subs.some(function (x) { return x.marked; })) A.recs.push(['info', 'Use the Start and Finish buttons of each sub-test while the testers work: the report then gives each sub-test its own figures instead of the whole window.']);
@@ -988,7 +991,8 @@
         const a = fig[0][k], b = fig[i][k], t = R.TC_CAP[k];
         const items = [a, b].map(function (x) { return fin(x.F.items) ? PL.int(x.F.items) + ' ' + x.F.itemWord : ''; });
         const rates = fin(a.rate) && fin(b.rate) && (k === 'UPLOAD' || k === 'DOWNLOAD' || k === 'MODIFY') ? '; ' + PL.bytes(a.F.bytes) + ' and ' + PL.bytes(b.F.bytes) + ', ' + PL.mibps(a.rate) + ' and ' + PL.mibps(b.rate) + ' over the time marked' : '';
-        A.points.push([Math.abs(b.P.ms / a.P.ms - 1) < 0.05 ? 'info' : b.P.ms < a.P.ms ? 'ok' : 'warn', t.title + ': ' + PL.dur(a.P.ms) + ' ' + base.where + ' and ' + PL.dur(b.P.ms) + ' ' + s.where + ' (' + longer(b.P.ms / a.P.ms) + ')' + (items[0] || items[1] ? '; ' + [items[0] || '-', items[1] || '-'].join(' and ') : '') + rates + '.']);
+        const itemText = items[0] && items[1] ? '; ' + items[0] + ' and ' + items[1] : items[0] ? '; ' + items[0] + ' ' + base.where : items[1] ? '; ' + items[1] + ' ' + s.where : '';
+        A.points.push([Math.abs(b.P.ms / a.P.ms - 1) < 0.05 ? 'info' : b.P.ms < a.P.ms ? 'ok' : 'warn', t.title + ': ' + PL.dur(a.P.ms) + ' ' + base.where + ' and ' + PL.dur(b.P.ms) + ' ' + s.where + ' (' + longer(b.P.ms / a.P.ms) + ')' + itemText + rates + '.']);
       });
     });
     // The storage's own response time, where both sides have one (different measures: per I/O against per request).
