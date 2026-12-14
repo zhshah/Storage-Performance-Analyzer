@@ -371,8 +371,10 @@ selected**. The comparison lines them up sub-test by sub-test, each scoped to it
 time the sub-test took, the files or documents, the data moved and its rate over that time, and the storage's own
 response time (on-premises per disk or share I/O, on Azure per request, the network included). It checks that the
 sides are like for like (same sub-tests, same number of files, similar data), charts the times, and recommends what to
-do for a hybrid application or a full move to Azure. Use **Both** in one capture only when the application really uses
-both storages in the same window; for one application on one storage, two separate captures compare best.
+do for a hybrid application or a full move to Azure. Bulk modify counts the files saved with new content on both sides
+(a property or metadata change alone is no new content on either), so the same work shows the same count. Use **Both**
+in one capture only when the application really uses both storages in the same window; for one application on one
+storage, two separate captures compare best.
 
 ## How it proves the numbers
 
@@ -661,7 +663,7 @@ file as Office does, overwritten, their attributes changed, renamed in their fol
 | `-SubTests` | `All` | Some of `Upload`, `Download`, `Listing`, `Modify`, `Rename`, `Concurrent`, `Iops`, `Latency`, `Delete`; the documents the others need are then uploaded before the capture |
 | `-Documents` | `20` | Test documents (10 to 500); the other figures follow from it |
 | `-Parallel` | `4` | Documents transferred at the same time in the bulk sub-tests |
-| `-Auth` | `Entra` | `Entra`: your Azure sign-in, with **Storage Blob Data Contributor**. `Key`: the account key, read with your sign-in and used as a 3-hour container SAS in memory |
+| `-Auth` | `Entra` | `Entra`: your Azure sign-in, with **Storage Blob Data Contributor**. `Key`: the account key, read with your sign-in and used as a 3-hour container SAS in memory (a container SAS cannot read the container's own properties, so that one request of the listing sub-test is skipped) |
 | `-PauseSeconds` | `8` | The pause between two sub-tests, so each one is a separate block in the capture |
 | `-UserAgent` | `DocAppSimulator/1.0 (...)` | How Azure's logs name the simulated application |
 | `-KeepFiles` | off | Keep the test documents (no Bulk delete, no clean-up) |
