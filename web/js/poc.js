@@ -68,11 +68,12 @@
   // A run proves a case when it is a capture with the sub-test ticked, or a tool-driven run of the test. Works on a run and on
   // the summary in the run list alike.
   // Tool-driven cases are about Azure Storage: a run on the on-premises baseline (a folder or a share) is a comparison,
-  // not evidence for the case.
-  function onPrem(run) { return !!(run && run.target && run.target.kind && run.target.kind !== 'azure'); }
+  // not evidence for the case. Likewise an app-driven capture of on-premises storage only (a capture of both storages is
+  // evaluated on its Azure side).
+  function onPrem(run) { return !!(run && ((run.target && run.target.kind && run.target.kind !== 'azure') || (run.kind === 'capture' && run.storage === 'onprem'))); }
   function eligible(c, run) {
     if (!c || !run) return false;
-    if (c.source === 'capture') return run.kind === 'capture' && R.capSubTests(run).indexOf(c.test) >= 0;
+    if (c.source === 'capture') return run.kind === 'capture' && !onPrem(run) && R.capSubTests(run).indexOf(c.test) >= 0;
     return run.kind !== 'capture' && run.kind !== 'recorder' && !onPrem(run) && String(run.testCase || '').toUpperCase() === c.test;
   }
   // The measures a test produces: a criterion on any other could never be met.
@@ -119,7 +120,7 @@
   function evalRun(c, b) {
     const run = b.run || {};
     const base = { id: b.runId || run.runId, b: b, run: run, name: run.name || run.runId || b.runId, startUtc: run.startUtc, sha: b.runSha256 || '', verified: b.verified };
-    if (!eligible(c, run)) return Object.assign(base, { state: 'mismatch', text: onPrem(run) && c.source !== 'capture' ? 'This run read the on-premises baseline, not Azure Storage: it is a comparison, not evidence for the case.' : 'This run is ' + (run.kind === 'capture' ? 'a capture without the sub-test ' + testTitle('capture', c.test) : 'not a ' + testTitle(c.source, c.test) + ' test') + '.' });
+    if (!eligible(c, run)) return Object.assign(base, { state: 'mismatch', text: onPrem(run) ? (run.kind === 'capture' ? 'This capture recorded on-premises storage, not Azure Storage: it is a comparison (Results & reports, Compare selected), not evidence for the case.' : 'This run read the on-premises baseline, not Azure Storage: it is a comparison, not evidence for the case.') : 'This run is ' + (run.kind === 'capture' ? 'a capture without the sub-test ' + testTitle('capture', c.test) : 'not a ' + testTitle(c.source, c.test) + ' test') + '.' });
     if (c.source === 'capture') {
       const copy = Object.assign({}, b, { run: Object.assign({}, run, { subTests: [c.test], testCase: c.test }) });
       let A;

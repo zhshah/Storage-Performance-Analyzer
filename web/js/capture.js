@@ -90,16 +90,17 @@
     return list.length <= 3 ? list.map(function (k) { return R.TC_CAP[k].title; }).join(' + ') : list.length + ' sub-tests';
   };
   // The periods a sub-test ran, from its markers ("Bulk upload started" ... "Bulk upload finished", or the sub-test's earlier
-  // title); e = null while it runs, s = null for a finish without a start.
+  // title); e = null while it runs, s = null for a finish without a start (it ran when the capture began). A start while the
+  // sub-test already runs, and a finish after a finished period, are duplicate presses and are left out, so an unmatched
+  // marker never stretches a period over the window.
   R.capIntervals = function (markers, k) {
     const titles = [R.TC_CAP[k].title].concat(R.TC_CAP[k].was || []), out = [];
     const is = function (label, what) { return titles.some(function (t) { return label === t + ' ' + what; }); };
     (markers || []).slice().sort(function (a, b) { return Date.parse(a.utc) - Date.parse(b.utc); }).forEach(function (m) {
-      const at = Date.parse(m.utc);
-      if (is(m.label, 'started')) out.push({ s: at, e: null });
+      const at = Date.parse(m.utc), last = out[out.length - 1];
+      if (is(m.label, 'started')) { if (!last || last.e !== null) out.push({ s: at, e: null }); }
       else if (is(m.label, 'finished')) {
-        const last = out[out.length - 1];
-        if (last && last.e === null) last.e = at; else out.push({ s: null, e: at });
+        if (last && last.e === null) last.e = at; else if (!out.length) out.push({ s: null, e: at });
       }
     });
     return out;
@@ -328,6 +329,93 @@
       concLabel: dv.peakInFlight ? 'application: up to ' + flight(dv.peakInFlight) + ' in flight' : 'application'
     };
   };
+
+  // ---------------------------------------------------------------- one sub-test's own periods (the comparison)
+  // What the application did on Azure in the periods of one sub-test (its Start-Finish markers, absolute UTC ms): the items
+  // it completed, the data it moved, the time per item at the storage front end and the peak rates. From the request rows
+  // saved with the analysis (azure-logs.json) when they hold every request of the window, otherwise from the per-second
+  // series, the upload files and the renames, which give fewer figures. A request belongs to a period by its completion
+  // time (TimeGenerated), from half a second before the Start to a second and a half after the Finish. Null before the
+  // analysis.
+  const COMMIT_APIS = ['PutBlob', 'PutBlockList', 'PutBlobFromURL', 'CopyBlob', 'CopyBlobFromURL', 'FlushFile'];
+  const PERIOD_ITEMS = { UPLOAD: 'files saved', DOWNLOAD: 'documents read', MODIFY: 'documents updated', RENAME: 'documents renamed', DEL: 'documents deleted', META: 'listing and property requests', CONCUR: 'requests', IOPS: 'requests', LAT: 'requests' };
+  R.capturePeriod = function (bundle, k, ivs) {
+    const D = data(bundle);
+    if (!D) return null;
+    const inP = function (t) { return ivs.some(function (iv) { return t >= iv[0] - 500 && t <= iv[1] + 1500; }); };
+    const okStatus = function (r) { const c = n(r.StatusCode); return c >= 200 && c < 400; };
+    const pick = function (list, f) { const d = PL.dist(list.map(f).filter(function (v) { return v >= 0; })); return d ? { p50: d.p50, p95: d.p95, n: d.n } : null; };
+    const all = PL.logRows(bundle.azureLogs);
+    const out = { source: all.length && all.length >= D.requests ? 'rows' : 'tables', itemWord: PERIOD_ITEMS[k], items: NaN, bytes: NaN, dir: null, time: null, peakPerSec: NaN, peakInFlight: NaN, requests: NaN, failed: NaN };
+    // Uploads saved in the periods, from the per-file table (first byte to commit): time per file or save.
+    const files = D.uploadFiles.filter(function (f) { const c = f.Committed; return !(c === false || c === 0 || /^(false|0)$/i.test(String(c))) && inP(ms(f.End)); });
+    const fileTime = function (unit) { const t = pick(files, function (f) { return n(f.DurMs); }); if (t) t.unit = unit; return t; };
+    if (k === 'RENAME') {
+      const rn = D.renames.filter(function (r) { return inP(ms(r.End)); });
+      out.items = rn.length;
+      out.time = pick(rn, function (r) { return n(r.DurMs); });
+      if (out.time) out.time.unit = 'per rename, copy to delete';
+      if (out.source === 'tables') return out;
+    }
+    if (out.source === 'rows') {
+      const rows = all.map(function (r) { return { t: ms(r.TimeGenerated), op: r.OperationName, kind: R.capApiKind(r.OperationName), ok: okStatus(r), dur: n(r.DurationMs), bin: n(r.RequestBodySize) || 0, bout: n(r.ResponseBodySize) || 0, key: r.ObjectKey }; })
+        .filter(function (r) { return inP(r.t); });
+      const kinds = SUB_KINDS[k], mine = kinds ? rows.filter(function (r) { return kinds.indexOf(r.kind) >= 0; }) : rows;
+      out.requests = mine.length;
+      out.failed = mine.filter(function (r) { return !r.ok; }).length;
+      const distinct = function (list) { return Object.keys(list.reduce(function (m, r) { if (r.key) m[r.key] = 1; return m; }, {})).length; };
+      const per = function (list, unit) { const t = pick(list, function (r) { return r.dur; }); if (t) t.unit = unit; return t; };
+      const sum = function (list, key) { return PL.sum(list, function (r) { return r[key]; }); };
+      const up = rows.filter(function (r) { return r.kind === 'Upload' && r.ok; });
+      if (k === 'UPLOAD') {
+        out.items = up.filter(function (r) { return COMMIT_APIS.indexOf(r.op) >= 0; }).length;
+        out.bytes = sum(up, 'bin'); out.dir = 'write';
+        out.time = fileTime('per file, first byte to commit') || per(up.filter(function (r) { return COMMIT_APIS.indexOf(r.op) >= 0; }), 'per upload request');
+      } else if (k === 'DOWNLOAD') {
+        const rd = rows.filter(function (r) { return r.kind === 'Download' && r.ok; });
+        out.items = distinct(rd); out.bytes = sum(rd, 'bout'); out.dir = 'read';
+        out.time = per(rd, 'per read request');
+      } else if (k === 'MODIFY') {
+        const w = rows.filter(function (r) { return r.ok && ((r.kind === 'Upload' && COMMIT_APIS.indexOf(r.op) >= 0) || (r.kind === 'Change' && /^Set/.test(r.op))); });
+        out.items = distinct(w); out.bytes = sum(up, 'bin'); out.dir = 'write';
+        out.time = fileTime('per save, first byte to commit') || per(w, 'per save request');
+      } else if (k === 'DEL') {
+        const dl = rows.filter(function (r) { return r.kind === 'Delete' && r.ok; });
+        out.items = distinct(dl);
+        out.time = per(dl, 'per delete request');
+      } else if (k === 'META') {
+        out.items = mine.length;
+        out.time = per(mine, 'per request');
+      } else if (k !== 'RENAME') {
+        out.items = rows.length; out.bytes = sum(rows, 'bin') + sum(rows, 'bout'); out.dir = 'both';
+        out.time = per(rows, 'per request');
+      }
+      if (k === 'CONCUR' || k === 'IOPS' || k === 'LAT') {
+        const bySec = {};
+        rows.forEach(function (r) { const s = Math.floor(r.t / 1000); bySec[s] = (bySec[s] || 0) + 1; });
+        out.peakPerSec = Object.keys(bySec).reduce(function (m, s) { return Math.max(m, bySec[s]); }, 0);
+        // Requests running at once: each from its start (completion minus duration) to its completion.
+        const ev = [];
+        rows.forEach(function (r) { if (r.dur >= 0) { ev.push([r.t - r.dur, 1]); ev.push([r.t, -1]); } });
+        ev.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+        let cur = 0, peak = 0;
+        ev.forEach(function (e) { cur += e[1]; if (cur > peak) peak = cur; });
+        out.peakInFlight = peak;
+      }
+      return out;
+    }
+    // Fewer figures: the per-second series by kind, the upload files.
+    const bins = D.series.filter(function (r) { return inP(ms(r.T)); });
+    const col = function (c) { return PL.sum(bins, function (r) { return n(r[c]) || 0; }); };
+    out.requests = col('Requests'); out.failed = col('Failed');
+    if (k === 'UPLOAD' || k === 'MODIFY') { out.items = files.length; out.bytes = col('BytesIn'); out.dir = 'write'; out.time = fileTime(k === 'UPLOAD' ? 'per file, first byte to commit' : 'per save, first byte to commit'); }
+    else if (k === 'DOWNLOAD') { out.bytes = col('BytesOut'); out.dir = 'read'; }
+    else if (k === 'META') out.items = col('Lookups');
+    else if (k === 'CONCUR' || k === 'IOPS' || k === 'LAT') { out.items = out.requests; out.bytes = col('BytesIn') + col('BytesOut'); out.dir = 'both'; out.peakPerSec = bins.reduce(function (m, r) { return Math.max(m, n(r.Requests) || 0); }, 0); }
+    return out;
+  };
+  // An analysis is final once the logs have settled (20 minutes after the window).
+  R.captureSettled = function (bundle) { return !!(bundle && bundle.azureActivity && bundle.azureActivity.settled); };
 
   // ---------------------------------------------------------------- assessment
   // Why the application has no request of a kind in the window (kinds = null: any request). The analysis lists every request
@@ -861,7 +949,7 @@
     if (pc && pc.outsidePct >= 70 && (u || d)) rec('info', 'Most of the time was spent moving data between ' + app + ' and Azure Storage. Keep the application servers in the same Azure region as the storage account, use a private endpoint, and check the bandwidth of the servers.');
     if (run.filter && !(run.filter.ips || []).length && !run.filter.userAgent && !run.filter.identity && (D.callers || []).length > 1) rec('warn', 'Repeat the capture with a filter on the application server\'s caller IP or identity (see the callers table), so other traffic does not mix in.');
     if (!A.targets.length) rec('info', 'Add acceptance targets in Settings (upload and download throughput, request time p95) so every capture states pass or fail.');
-    rec('info', 'Compare this capture with the tool\'s own tests on today\'s storage (Results & reports, Compare selected) to see the difference in the same terms.');
+    rec('info', 'Compare this capture with a capture of the same sub-tests on today\'s on-premises storage, or with the tool\'s own tests (Results & reports, Compare selected), to see the difference in the same terms.');
     return A;
   };
 

@@ -2430,6 +2430,13 @@
   // ---------------------------------------------------------------- comparison
   R.renderCompare = function (root, bundles, ctx) {
     ctx = ctx || {};
+    // Application captures that include on-premises storage compare sub-test by sub-test (onprem.js); among tool runs an
+    // on-premises capture has no counterpart, so it is left out.
+    const caps = bundles.filter(function (b) { return b.run.kind !== 'recorder'; });
+    const opCap = function (b) { return b.run.kind === 'capture' && (b.run.storage === 'onprem' || b.run.storage === 'both'); };
+    if (R.op && caps.length >= 2 && caps.every(function (b) { return b.run.kind === 'capture'; }) && caps.some(opCap)) return R.op.renderAppCompare(root, caps, ctx);
+    const leftOut = bundles.filter(function (b) { return b.run.kind === 'capture' && b.run.storage === 'onprem'; });
+    bundles = bundles.filter(function (b) { return leftOut.indexOf(b) < 0; });
     R._charts = [];
     R._secNo = 0;
     PL.clear(root);
@@ -2444,6 +2451,7 @@
       meta: runs.slice(0, 6).map(function (x, i) { return [(i === 0 ? 'Baseline' : 'Run ' + (i + 1)), x.run.name + ' (' + x.run.runId + ')']; })
     }));
     if (ctx.toolbar) doc.appendChild(ctx.toolbar);
+    if (leftOut.length) doc.appendChild(note('Left out: ' + leftOut.map(function (b) { return b.run.name || b.run.runId; }).join(', ') + '. An app-driven capture of on-premises storage compares with other application captures (for example one of Azure with the same sub-tests): select the captures only.', 'info'));
     if (!runs.length) { doc.appendChild(note('Select test runs or application captures to compare.')); return doc; }
     runs.forEach(function (x, i) { x.name = i === 0 ? 'the baseline' : 'Run ' + (i + 1) + ' (' + (x.d.isFs ? 'on-premises' : x.d.capture ? 'the application on Azure' : 'Azure') + ')'; });
     const CA = compareAssess(runs);

@@ -615,7 +615,7 @@
     if (!subs.some(function (x) { return x.marked; })) A.recs.push(['info', 'Use the Start and Finish buttons of each sub-test while the testers work: the report then gives each sub-test its own figures instead of the whole window.']);
     if (lv === 'poor') A.recs.push(['warn', 'Latency above 20 ms per I/O makes every file operation of ' + app + ' slow. ' + (isNet(info) ? 'Check the file server\'s own disk counters and the network path (round trip, retransmissions); ' : 'Check what else uses the volume and the disks behind it; ') + 'compare with Azure in a capture of the same sub-tests.']);
     if (S.retrPct >= 1) A.recs.push(['warn', 'TCP retransmissions above 1% point to packet loss between this computer and the file server: involve the network team.']);
-    A.recs.push(['info', 'Repeat the same sub-tests with the application on Azure storage (or capture both at once with "Both") and compare: the same sub-test names line the two up.']);
+    A.recs.push(['info', 'Capture the same sub-tests with the application on Azure storage, then tick both captures in Results & reports and press Compare selected: the comparison lines them up sub-test by sub-test (time, files, data and response time).']);
     return A;
   };
   function cap1(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
@@ -864,6 +864,285 @@
       { label: 'path', value: function (e) { return e.p; } },
       { label: 'old_path', value: function (e) { return e.o || ''; } }
     ]);
+  };
+
+  // ---------------------------------------------------------------- the application on two storages, compared
+  // What Windows measured on the on-premises storage in the periods of one sub-test (ms on the capture's clock), in the
+  // terms R.capturePeriod gives for Azure: the items, the data, the time per I/O and the peaks.
+  OP.period = function (bundle, k, ivs) {
+    const doc = OP.doc(bundle);
+    if (!doc) return null;
+    const S = OP.summary(doc, ivs, null, true), f = S.files;
+    const out = { itemWord: '', items: NaN, bytes: NaN, dir: null, time: null, peakPerSec: NaN, peakInFlight: NaN, requests: NaN, failed: NaN, S: S };
+    const lat = function (avg, peak, unit) { return fin(avg) && avg > 0 ? { avg: avg, peak: peak, unit: unit } : null; };
+    if (k === 'UPLOAD') Object.assign(out, { itemWord: 'new files', items: f ? f.new : NaN, bytes: S.writeBytes, dir: 'write', time: lat(S.writeLat, S.writeLatPeak, 'per write I/O') });
+    else if (k === 'DOWNLOAD') Object.assign(out, { itemWord: 'documents read', bytes: S.readBytes, dir: 'read', time: lat(S.readLat, S.readLatPeak, 'per read I/O') });
+    else if (k === 'MODIFY') Object.assign(out, { itemWord: 'files changed', items: f ? f.change : NaN, bytes: S.writeBytes, dir: 'write', time: lat(S.writeLat, S.writeLatPeak, 'per write I/O') });
+    else if (k === 'RENAME') Object.assign(out, { itemWord: 'files renamed', items: f ? f.rename : NaN });
+    else if (k === 'DEL') Object.assign(out, { itemWord: 'files deleted', items: f ? f.delete : NaN });
+    else if (k === 'META') Object.assign(out, { itemWord: 'metadata requests', items: fin(S.metaOps) ? Math.round(S.metaOps) : NaN });
+    else Object.assign(out, { itemWord: 'I/Os', items: Math.round((S.reads || 0) + (S.writes || 0)), bytes: (S.readBytes || 0) + (S.writeBytes || 0), dir: 'both', time: lat(S.lat, max0(S.readLatPeak, S.writeLatPeak), 'per I/O'), peakPerSec: S.iopsPeak, peakInFlight: S.queuePeak });
+    return out;
+  };
+
+  // The sides of a comparison of application captures: one per capture, two for a capture of both storages (they share
+  // one clock and the same Start-Finish periods). The first side is the baseline.
+  const SIDE_COLOR = { onprem: '#5b4bb7', azure: '#0f6cbd' };
+  function appSides(bundles) {
+    const sides = [];
+    bundles.forEach(function (b, i) {
+      const st = b.run.storage || 'azure';
+      if (st !== 'azure' && OP.doc(b)) sides.push({ b: b, run: b.run, kind: 'onprem', n: i + 1 });
+      if (st !== 'onprem') sides.push({ b: b, run: b.run, kind: 'azure', n: i + 1 });
+    });
+    const count = {};
+    sides.forEach(function (s) { count[s.kind] = (count[s.kind] || 0) + 1; });
+    sides.forEach(function (s) {
+      const info = s.kind === 'onprem' ? OP.doc(s.b).info || {} : {};
+      const more = count[s.kind] > 1 ? ' (capture ' + s.n + ')' : '';
+      s.label = (s.kind === 'onprem' ? 'On-premises' : 'Azure') + more;
+      s.where = (s.kind === 'onprem' ? 'on-premises' : 'on Azure') + more;
+      s.storage = s.kind === 'onprem' ? OP.kindText(info) + ': ' + (info.path || '-') : 'Azure Blob Storage: ' + ((s.run.target && s.run.target.accountName) || '-');
+      s.icon = s.kind === 'onprem' ? OP.icon(info) : 'storage-account';
+      s.color = SIDE_COLOR[s.kind];
+    });
+    return sides;
+  }
+  // A sub-test's periods on one side: its Start-Finish markers; the whole capture when it was the only sub-test ticked and
+  // nothing was marked (how "window"); otherwise the whole capture without a time to compare (how "unmarked").
+  function appPeriods(side, k) {
+    const run = side.run, t0 = Date.parse(run.startUtc), t1 = t0 + (run.durationMs > 0 ? run.durationMs : Date.parse(run.endUtc) - t0);
+    let ivs = R.capIntervals(run.markers, k).map(function (iv) { return [iv.s === null ? t0 : iv.s, iv.e === null ? t1 : iv.e]; }).filter(function (iv) { return iv[1] > iv[0]; });
+    const how = ivs.length ? 'marked' : R.capSubTests(run).length === 1 ? 'window' : 'unmarked';
+    if (!ivs.length) ivs = [[t0, t1]];
+    return { ivs: ivs, how: how, ms: how === 'unmarked' ? NaN : PL.sum(ivs, function (iv) { return iv[1] - iv[0]; }), t0: t0 };
+  }
+  function appFigures(side, k) {
+    const P = appPeriods(side, k);
+    const F = side.kind === 'onprem' ? OP.period(side.b, k, P.ivs.map(function (iv) { return [iv[0] - P.t0, iv[1] - P.t0]; })) : R.capturePeriod(side.b, k, P.ivs);
+    return { P: P, F: F, rate: F && P.how !== 'unmarked' && F.bytes > 0 && P.ms > 0 ? F.bytes / PL.MiB / (P.ms / 1000) : NaN };
+  }
+  // A time against the baseline's: "2.5x as long", "40% longer", "30% less time", "about the same time".
+  function longer(r) {
+    if (!(r > 0)) return '';
+    if (Math.abs(r - 1) < 0.05) return 'about the same time';
+    if (r < 1) return PL.num(100 - 100 * r, 0) + '% less time';
+    return r < 2 ? PL.num(100 * r - 100, 0) + '% longer' : PL.num(r, r >= 10 ? 0 : 1) + 'x as long';
+  }
+  function workText(r, side, base) {
+    const how = longer(r);
+    if (!how) return '';
+    return 'took ' + how + ' ' + side.where + (how === 'about the same time' || / as long$/.test(how) ? ' as ' : ' than ') + base.where;
+  }
+  function respText(t) {
+    if (!t) return '-';
+    return (t.p50 >= 0 ? PL.ms(t.p50) + ' typical \u00b7 p95 ' + PL.ms(t.p95) : PL.ms(t.avg) + ' on average \u00b7 peak ' + PL.ms(t.peak)) + ' ' + t.unit;
+  }
+
+  // The comparison report: the sides, the like-for-like checks, every sub-test side by side, charts, how to read it, and
+  // what it means for the move.
+  OP.renderAppCompare = function (root, bundles, ctx) {
+    ctx = ctx || {};
+    R._charts = [];
+    R._secNo = 0;
+    PL.clear(root);
+    const doc = h('div', { class: 'rpt' });
+    root.appendChild(doc);
+    const sides = appSides(bundles), base = sides[0], others = sides.slice(1);
+    const mixed = sides.some(function (s) { return s.kind === 'onprem'; }) && sides.some(function (s) { return s.kind === 'azure'; });
+    const app = (bundles[0].run.application || 'the application');
+    doc.appendChild(X.cover({
+      customer: bundles[0].run.customer || '', eyebrow: 'Comparison report \u00b7 app-driven tests',
+      title: mixed ? 'The application on-premises and on Azure' : sides.length + ' application captures compared',
+      subtitle: 'The same sub-tests of ' + app + ', side by side: each figure covers the sub-test\'s own Start-Finish period on each side. ' + base.label + ' is the baseline.',
+      generated: ctx.generatedUtc,
+      meta: sides.slice(0, 6).map(function (s, i) { return [(i === 0 ? 'Baseline' : 'Compared') + ' \u00b7 ' + s.label, s.run.name + ' (' + s.run.runId + ')']; })
+    }));
+    if (ctx.toolbar) doc.appendChild(ctx.toolbar);
+    if (sides.length < 2) { doc.appendChild(note('Select two application captures to compare, for example one of the on-premises storage and one of Azure.')); return doc; }
+
+    // ---- figures: every sub-test the baseline and at least one other side ticked
+    const subs = R.CAP_SUBS.filter(function (k) { return R.capSubTests(base.run).indexOf(k) >= 0 && others.some(function (s) { return R.capSubTests(s.run).indexOf(k) >= 0; }); });
+    const fig = {};
+    sides.forEach(function (s, i) { fig[i] = {}; subs.forEach(function (k) { if (R.capSubTests(s.run).indexOf(k) >= 0) fig[i][k] = appFigures(s, k); }); });
+    const azurePending = sides.filter(function (s) { return s.kind === 'azure' && !R.captureData(s.b); });
+    const azureEarly = sides.filter(function (s) { return s.kind === 'azure' && R.captureData(s.b) && !R.captureSettled(s.b); });
+    // Sub-tests with a time on both sides; a capture of both storages has one set of periods, so its two sides share times.
+    const timed = function (i, k) { const a = fig[0][k], b = fig[i] && fig[i][k]; return a && b && a.P.how !== 'unmarked' && b.P.how !== 'unmarked' && a.F && b.F && sides[i].b !== base.b; };
+
+    // ---- executive summary
+    const A = { tone: 'info', cards: [], points: [], recs: [] };
+    let headline = '', overall = NaN;
+    others.forEach(function (s, j) {
+      const i = j + 1, ks = subs.filter(function (k) { return timed(i, k); });
+      if (!ks.length) return;
+      const tb = PL.sum(ks, function (k) { return fig[0][k].P.ms; }), ts = PL.sum(ks, function (k) { return fig[i][k].P.ms; });
+      const r = ts / tb;
+      if (!headline) { headline = 'The same work ' + workText(r, s, base); overall = r; }
+      A.cards.push({ label: 'Time for the same work', icon: 'stopwatch', value: PL.dur(tb) + ' \u2192 ' + PL.dur(ts), sub: base.label + ' \u2192 ' + s.label + ' \u00b7 ' + ks.length + ' sub-test' + (ks.length === 1 ? '' : 's') + ' timed on both', chip: { text: longer(r), cls: Math.abs(r - 1) < 0.05 ? 'r-info' : r < 1 ? 'r-good' : 'r-fair' } });
+      ks.slice().sort(function (a, b) { return Math.abs(Math.log(fig[i][b].P.ms / fig[0][b].P.ms)) - Math.abs(Math.log(fig[i][a].P.ms / fig[0][a].P.ms)); }).slice(0, others.length > 1 ? 1 : 3).forEach(function (k) {
+        const rk = fig[i][k].P.ms / fig[0][k].P.ms;
+        A.cards.push({ label: R.TC_CAP[k].title, icon: R.TC_CAP[k].icon, value: PL.dur(fig[0][k].P.ms) + ' \u2192 ' + PL.dur(fig[i][k].P.ms), sub: longer(rk) + ' ' + s.where, chip: { text: Math.abs(rk - 1) < 0.05 ? 'Same' : rk < 1 ? 'Faster' : 'Slower', cls: Math.abs(rk - 1) < 0.05 ? 'r-info' : rk < 1 ? 'r-good' : 'r-fair' } });
+      });
+      ks.forEach(function (k) {
+        const a = fig[0][k], b = fig[i][k], t = R.TC_CAP[k];
+        const items = [a, b].map(function (x) { return fin(x.F.items) ? PL.int(x.F.items) + ' ' + x.F.itemWord : ''; });
+        const rates = fin(a.rate) && fin(b.rate) && (k === 'UPLOAD' || k === 'DOWNLOAD' || k === 'MODIFY') ? '; ' + PL.bytes(a.F.bytes) + ' and ' + PL.bytes(b.F.bytes) + ', ' + PL.mibps(a.rate) + ' and ' + PL.mibps(b.rate) + ' over the time marked' : '';
+        A.points.push([Math.abs(b.P.ms / a.P.ms - 1) < 0.05 ? 'info' : b.P.ms < a.P.ms ? 'ok' : 'warn', t.title + ': ' + PL.dur(a.P.ms) + ' ' + base.where + ' and ' + PL.dur(b.P.ms) + ' ' + s.where + ' (' + longer(b.P.ms / a.P.ms) + ')' + (items[0] || items[1] ? '; ' + [items[0] || '-', items[1] || '-'].join(' and ') : '') + rates + '.']);
+      });
+    });
+    // The storage's own response time, where both sides have one (different measures: per I/O against per request).
+    const respK = subs.find(function (k) { return sides.every(function (s, i) { return fig[i][k] && fig[i][k].F && fig[i][k].F.time; }); });
+    if (respK && mixed) {
+      const on = sides.findIndex(function (s) { return s.kind === 'onprem'; }), az = sides.findIndex(function (s) { return s.kind === 'azure'; });
+      const to = fig[on][respK].F.time, ta = fig[az][respK].F.time;
+      A.points.push(['info', 'At the storage (' + R.TC_CAP[respK].title + '): the on-premises ' + OP.noun((OP.doc(sides[on].b) || {}).info) + ' answered in ' + PL.ms(to.avg) + ' ' + to.unit + ' on average; Azure Storage took ' + PL.ms(ta.p50) + ' typically ' + ta.unit + ', which includes the network between the application server and Azure. One is a disk I/O and the other a whole request, so they show where the time goes rather than a ratio.']);
+      A.cards.push({ label: 'Response time at the storage', icon: 'pace', value: PL.ms(to.avg) + ' \u00b7 ' + PL.ms(ta.p50), sub: 'on-premises ' + to.unit + ' \u00b7 Azure ' + ta.unit, chip: { text: 'Different measures', cls: 'r-info' } });
+    }
+    const unmarked = subs.filter(function (k) { return sides.some(function (s, i) { return fig[i][k] && fig[i][k].P.how === 'unmarked'; }); });
+    if (unmarked.length) A.points.push(['warn', 'Not marked with Start and Finish on every side: ' + unmarked.map(function (k) { return R.TC_CAP[k].title; }).join(', ') + '. Their figures cover the whole capture, so their times are not compared.']);
+    const itemDiff = subs.filter(function (k) { return ['UPLOAD', 'MODIFY', 'RENAME', 'DEL'].indexOf(k) >= 0 && sides.filter(function (s, i) { return fig[i][k] && fig[i][k].F && fin(fig[i][k].F.items); }).map(function (s, i) { return fig[sides.indexOf(s)][k].F.items; }).some(function (v, i, arr) { return v !== arr[0]; }); });
+    if (itemDiff.length) A.points.push(['warn', 'The sides did not complete the same number of files in ' + itemDiff.map(function (k) { return R.TC_CAP[k].title; }).join(', ') + ': for a like-for-like comparison, run the same steps with the same documents on each side.']);
+    if (azurePending.length) A.points.push(['warn', 'Azure\'s request logs have not been analysed yet for ' + azurePending.map(function (s) { return s.run.name || s.run.runId; }).join(', ') + ': open that capture (the tool analyses it about 3, 7, 13 and 21 minutes after the end of its window) and compare again.']);
+    else if (azureEarly.length) A.points.push(['info', 'The Azure analysis is provisional (logs can arrive up to 20 minutes after the window): open the comparison again later for the final figures.']);
+    const verdictText = 'Each figure covers the sub-test\'s own Start-Finish period on each side, so the same steps of ' + app + ' are compared. Times and rates compare directly; the storage\'s response time is shown in its own terms (on-premises per disk or share I/O, Azure per request).';
+    const sum = h('section', { class: 'rpt-summary' });
+    sum.appendChild(h('div', { class: 'rpt-verdict info' },
+      h('div', { class: 'rpt-verdict-ico' }, '\u21c4'),
+      h('div', { class: 'rpt-verdict-body' },
+        h('div', { class: 'rpt-verdict-label' }, 'Executive summary \u00b7 ' + sides.length + ' sides compared'),
+        h('h2', null, headline || (azurePending.length ? 'Waiting for the Azure analysis' : 'The sub-tests side by side')),
+        h('p', null, verdictText))));
+    if (A.cards.length) {
+      const grid = h('div', { class: 'rpt-score' });
+      A.cards.slice(0, 4).forEach(function (c) {
+        grid.appendChild(h('div', { class: 'rpt-score-card' },
+          h('div', { class: 'rpt-score-h' }, h('span', { class: 'rpt-score-l' }, c.icon ? R.ico(c.icon, 16) : null, c.label), h('span', { class: 'rpt-rate ' + c.chip.cls }, c.chip.text)),
+          h('div', { class: 'rpt-score-v' }, c.value), h('div', { class: 'rpt-score-s' }, c.sub)));
+      });
+      sum.appendChild(balance(grid, 4));
+    }
+    if (A.points.length) sum.appendChild(h('div', { class: 'rpt-meaning' }, h('h3', null, 'What this means'), h('ul', { class: 'rpt-findings' }, A.points.map(function (x) { return h('li', { class: x[0] }, x[1]); }))));
+    doc.appendChild(sum);
+
+    // ---- 1. the sides and the like-for-like checks
+    const s1 = section('', 'The sides compared', 'What each side recorded, and whether they are like for like.', 'transfer');
+    const col = function (s, i) { return { label: [R.ico(s.icon, 16), ' ' + (i === 0 ? 'Baseline \u00b7 ' : '') + s.label], value: function (r) { return r[1][i]; }, cls: 'wrap' }; };
+    const callers = function (s) { const D = R.captureData(s.b); return D ? Array.from(new Set((D.callers || []).map(function (c) { return c.Ip; }).filter(Boolean))).slice(0, 3).join(', ') : ''; };
+    const aspects = [
+      ['Storage', sides.map(function (s) { return s.storage; })],
+      ['Measured by', sides.map(function (s) { return s.kind === 'onprem' ? 'Windows performance counters every second and the folder\'s file events, on the computer that captured' : 'Azure Storage\'s request logs (StorageBlobLogs) and Azure Monitor'; })],
+      ['Computer that captured', sides.map(function (s) { return ((s.run.environment && s.run.environment.computerName) || '-') + (s.kind === 'onprem' ? ' (the counters are this computer\'s)' : ''); })],
+      ['Application', sides.map(function (s) { const ip = s.kind === 'azure' ? callers(s) : ''; return (s.run.application || '-') + (ip ? ' \u00b7 requests from ' + ip : ''); })],
+      ['Captured', sides.map(function (s) { return PL.local(s.run.startUtc) + ' \u00b7 ' + PL.dur(s.run.durationMs); })],
+      ['Sub-tests ticked', sides.map(function (s) { return R.capSubTitle(R.capSubTests(s.run)); })],
+      ['Analysis', sides.map(function (s) { return s.kind === 'onprem' ? 'complete when the capture was saved' : !R.captureData(s.b) ? 'not analysed yet' : R.captureSettled(s.b) ? 'final (the logs have settled)' : 'provisional (logs may still arrive)'; })]
+    ];
+    s1.appendChild(table([{ label: 'Aspect', value: function (r) { return r[0]; } }].concat(sides.map(col)), aspects, { sortable: false }));
+    const checks = [];
+    const sameSubs = sides.every(function (s) { return R.capSubTests(s.run).join() === R.capSubTests(base.run).join(); });
+    checks.push(['Same sub-tests ticked', sameSubs, sameSubs ? subs.length + ' on every side' : 'compared: the ' + subs.length + ' sub-tests the baseline shares with another side']);
+    checks.push(['Every sub-test timed on every side', !unmarked.length && subs.length > 0, unmarked.length ? 'not marked: ' + unmarked.map(function (k) { return R.TC_CAP[k].title; }).join(', ') : 'Start and Finish markers (or one sub-test per capture)']);
+    checks.push(['Same number of files', !itemDiff.length, itemDiff.length ? 'differs in ' + itemDiff.map(function (k) { return R.TC_CAP[k].title; }).join(', ') : 'uploads, changes, renames and deletes match']);
+    const dataDiff = subs.filter(function (k) { const v = sides.map(function (s, i) { return fig[i][k] && fig[i][k].F ? fig[i][k].F.bytes : NaN; }).filter(function (x) { return x > 0; }); return (k === 'UPLOAD' || k === 'DOWNLOAD' || k === 'MODIFY') && v.length > 1 && Math.max.apply(null, v) > 1.25 * Math.min.apply(null, v); });
+    checks.push(['Similar data moved', !dataDiff.length, dataDiff.length ? 'more than 25% apart in ' + dataDiff.map(function (k) { return R.TC_CAP[k].title; }).join(', ') + ' (on-premises counters include every program\'s I/O on the volume or share)' : 'uploads, downloads and saves within 25%']);
+    if (sides.some(function (s) { return s.kind === 'azure'; })) checks.push(['Azure analysis final', !azurePending.length && !azureEarly.length, azurePending.length ? 'not analysed yet' : azureEarly.length ? 'provisional: logs may still arrive' : 'the logs had settled']);
+    s1.appendChild(card('Like-for-like checks', table([
+      { label: 'Check', value: function (r) { return r[0]; } },
+      { label: 'Result', render: function (r) { return X.badge(r[1] ? 'yes' : 'check', r[1] ? 'ok' : 'warn'); }, value: function (r) { return r[1]; } },
+      { label: 'Detail', value: function (r) { return r[2]; }, cls: 'wrap' }
+    ], checks, { sortable: false, compact: true })));
+    doc.appendChild(s1);
+
+    // ---- 2. every sub-test side by side
+    const s2 = section('', 'Sub-tests side by side', 'One table per sub-test. Differences are against the baseline: green means less time or a higher rate, amber more time or a lower rate.', 'goal');
+    const cell = function (i, k, get, fmt, diff) {
+      const x = fig[i][k];
+      if (!x) return h('span', { class: 'muted' }, 'not ticked');
+      const v = get(x);
+      if (v === null || v === undefined || (typeof v === 'number' && !fin(v))) return '-';
+      const out = h('span', null, fmt(v, x));
+      if (diff && i > 0 && fig[0][k]) {
+        const b = get(fig[0][k]);
+        if (typeof b === 'number' && fin(b) && b > 0 && typeof v === 'number') out.appendChild(diff(v / b, sides[i].b === base.b));
+      }
+      return out;
+    };
+    const tdiff = function (r, same) { if (same) return h('span', { class: 'rpt-delta' }, ' (same period)'); return h('span', { class: 'rpt-delta ' + (Math.abs(r - 1) < 0.05 ? '' : r < 1 ? 'ok-t' : 'bad-t') }, ' ' + longer(r)); };
+    const rdiff = function (r, same) {
+      if (same) return h('span');
+      const t = Math.abs(r - 1) < 0.05 ? 'about the same' : r > 1 ? (r < 1.5 ? PL.num(100 * r - 100, 0) + '% higher' : PL.num(r, r >= 10 ? 0 : 1) + 'x as high') : r >= 0.5 ? PL.num(100 - 100 * r, 0) + '% lower' : PL.pct(100 * r, r >= 0.1 ? 0 : 1) + ' of the baseline\'s';
+      return h('span', { class: 'rpt-delta ' + (Math.abs(r - 1) < 0.05 ? '' : r > 1 ? 'ok-t' : 'bad-t') }, ' ' + t);
+    };
+    const ndiff = function (r) { return Math.abs(r - 1) < 0.001 ? h('span', { class: 'rpt-delta' }, ' same') : h('span', { class: 'rpt-delta bad-t' }, ' differs'); };
+    subs.forEach(function (k) {
+      const t = R.TC_CAP[k];
+      const rows = [
+        { m: 'Time', get: function (x) { return x.P.how === 'unmarked' ? null : x.P.ms; }, fmt: function (v, x) { return PL.dur(v) + (x.P.how === 'window' ? ' (whole capture)' : x.P.ivs.length > 1 ? ' (' + x.P.ivs.length + ' periods)' : ''); }, diff: tdiff },
+        { m: 'Items', get: function (x) { return x.F ? x.F.items : null; }, fmt: function (v, x) { return PL.int(v) + ' ' + x.F.itemWord; }, diff: ndiff },
+        { m: 'Data', get: function (x) { return x.F && x.F.bytes > 0 ? x.F.bytes : null; }, fmt: function (v, x) { return PL.bytes(v) + (x.F.dir === 'write' ? ' written' : x.F.dir === 'read' ? ' read' : ' moved'); } },
+        { m: 'Rate over the time', get: function (x) { return x.rate; }, fmt: function (v) { return PL.mibps(v); }, diff: rdiff },
+        { m: 'Response time at the storage', get: function (x) { return x.F && x.F.time ? x.F.time : null; }, fmt: function (v) { return respText(v); } },
+        { m: 'Peak per second', get: function (x) { return x.F && x.F.peakPerSec > 0 ? x.F.peakPerSec : null; }, fmt: function (v, x) { return PL.num(v, 0) + (sideOf(x) === 'onprem' ? ' I/Os' : ' requests'); } },
+        { m: 'Peak at once', get: function (x) { return x.F && x.F.peakInFlight > 0 ? x.F.peakInFlight : null; }, fmt: function (v, x) { return sideOf(x) === 'onprem' ? qn(v) + ' I/Os waiting (queue)' : PL.int(v) + ' requests in flight'; } },
+        { m: 'Failed', get: function (x) { return x.F && fin(x.F.failed) ? x.F.failed : null; }, fmt: function (v) { return PL.int(v); } }
+      ].filter(function (r) { return sides.some(function (s, i) { const x = fig[i][k]; if (!x) return false; const v = r.get(x); return v !== null && v !== undefined && !(typeof v === 'number' && !fin(v)); }); });
+      const cols = [{ label: 'Measure', value: function (r) { return r.m; } }].concat(sides.map(function (s, i) {
+        return { label: [R.ico(s.icon, 16), ' ' + s.label], render: function (r) { return cell(i, k, r.get, r.fmt, r.diff); }, value: function (r) { const x = fig[i][k]; return x ? r.get(x) : null; }, cls: 'wrap' };
+      }));
+      const box = card(null, table(cols, rows, { sortable: false, compact: true }));
+      box.insertBefore(h('h3', { class: 'h-ico' }, R.ico(t.icon, 18), t.title), box.firstChild);
+      s2.appendChild(box);
+    });
+    function sideOf(x) { for (let i = 0; i < sides.length; i++) for (const k in fig[i]) if (fig[i][k] === x) return sides[i].kind; return ''; }
+    doc.appendChild(s2);
+
+    // ---- 3. charts
+    const timeRows = [], rateRows = [];
+    subs.forEach(function (k) {
+      sides.forEach(function (s, i) {
+        const x = fig[i][k];
+        if (!x || x.P.how === 'unmarked' || !fin(x.P.ms)) return;
+        timeRows.push({ label: R.TC_CAP[k].title + ' \u00b7 ' + s.label, value: x.P.ms / 1000, color: s.color });
+        if (fin(x.rate) && (k === 'UPLOAD' || k === 'DOWNLOAD' || k === 'MODIFY')) rateRows.push({ label: R.TC_CAP[k].title + ' \u00b7 ' + s.label, value: x.rate, color: s.color });
+      });
+    });
+    if (timeRows.length) {
+      const s3 = section('', 'Charts', 'The time each sub-test took on each side, and the data it moved per second of that time.', 'metrics');
+      s3.appendChild(card('Time each sub-test took (Start to Finish)', chart(PLC.hbars, { rows: timeRows, format: function (v) { return PL.dur(v * 1000); }, axisFormat: function (v, dec) { return PL.num(v, dec) + ' s'; }, labelWidth: 280 })));
+      if (rateRows.length) s3.appendChild(card('Rate over the time marked (uploads, downloads and saves)', chart(PLC.hbars, { rows: rateRows, format: PL.mibps, axisFormat: function (v, dec) { return PL.num(v, dec) + ' MiB/s'; }, labelWidth: 280 })));
+      s3.appendChild(h('div', { class: 'rpt-small' }, sides.map(function (s) { return s.label + ': ' + s.run.name + ' (' + s.run.runId + ')'; }).join(' \u00b7 ')));
+      doc.appendChild(s3);
+    }
+
+    // ---- 4. how to read it
+    const s4 = section('', 'How to read this comparison', 'What each figure is, on each storage.', 'info');
+    s4.appendChild(h('ul', { class: 'rpt-list' },
+      h('li', null, h('b', null, 'Time: '), 'from Start to Finish of the sub-test, as the testers (or the simulator) marked it: how long ' + app + ' needed for the same batch. It is the clearest like-for-like figure when the same steps are followed on each side. A capture of one sub-test without markers uses its whole window.'),
+      h('li', null, h('b', null, 'Rate over the time: '), 'the data the sub-test moved divided by its time. It includes the application\'s own pauses, which are the same on both sides when the same steps are followed.'),
+      h('li', null, h('b', null, 'Items: '), 'on-premises, the files the folder\'s change notifications reported (Windows does not report a file being read, so documents read are counted on Azure only); on Azure, the documents in Azure Storage\'s request logs.'),
+      h('li', null, h('b', null, 'Response time at the storage: '), 'on-premises, Windows times each read or write I/O on the disk or share; on Azure, Azure Storage times each REST request at its front end, the network between the application server and Azure included. They measure different things, so the report shows each in its own terms.'),
+      h('li', null, h('b', null, 'Scope: '), 'every figure covers the sub-test\'s own periods (a request or a file event belongs to a period from half a second before its Start to a second and a half after its Finish). On-premises counters count every program\'s I/O on the volume or share in those seconds.')));
+    doc.appendChild(s4);
+
+    // ---- 5. conclusion
+    const s5 = section('', 'Conclusion and recommendations', 'What the comparison means for the move.', 'report');
+    const concl = headline ? headline + ' (' + subs.filter(function (k) { return others.some(function (s, j) { return timed(j + 1, k); }); }).length + ' sub-tests timed on both sides).' : 'The sub-tests could not be timed on both sides yet.';
+    s5.appendChild(card('Overall', h('div', { class: 'rpt-concl' }, h('div', null, h('span', { class: 'rpt-rate r-info' }, 'Comparison'), h('b', null, ' ' + concl)), h('p', null, A.points.filter(function (p) { return p[0] !== 'warn'; }).slice(0, 3).map(function (p) { return p[1]; }).join(' ')))));
+    const recs = [];
+    if (unmarked.length) recs.push(['warn', 'Mark every sub-test with Start and Finish on the live view (the activity simulator does it for you), or capture one sub-test at a time, so its time compares.']);
+    if (itemDiff.length || dataDiff.length) recs.push(['warn', 'Repeat the captures with the same steps and the same documents on each side, so the counts and the data match.']);
+    if (mixed && overall > 1.05) {
+      recs.push(['info', 'Hybrid (the application stays on-premises and uses Azure Storage): the network between the application servers and Azure carries every request, so it sets the pace. Run the tool-driven tests (step 4) from the application server to see where the time goes, and use a private, dedicated connection: ExpressRoute gives predictable latency and bandwidth with an availability SLA, where a site-to-site VPN runs over the internet.']);
+      recs.push(['info', 'Full move (the application servers move to Azure too): keep them in the same region as the storage account, with a private endpoint, so the storage path stays inside Azure. Users then reach the application over the network: measure from their sites, and prefer ExpressRoute to a site-to-site VPN for a dedicated path with an SLA.']);
+    } else if (mixed) recs.push(['ok', 'Azure kept up with the on-premises storage for these sub-tests. Keep the application servers close to the storage account (same region, private endpoint), and plan the users\' connection to Azure: ExpressRoute gives a dedicated path with an SLA, more predictable than a site-to-site VPN.']);
+    recs.push(['info', 'Repeat both captures at a busy time of day as well: shared storage and networks are slower under load.']);
+    if (azurePending.length || azureEarly.length) recs.push(['info', 'Open the comparison again once the Azure analysis is final (20 minutes after the capture\'s window).']);
+    s5.appendChild(card('Recommendations', h('ol', { class: 'rpt-recs' }, recs.map(function (r) { return h('li', { class: r[0] }, r[1]); }))));
+    doc.appendChild(s5);
+    doc.appendChild(X.footer(ctx.data));
+    R.drawCharts();
+    return doc;
   };
 
   global.PLOP = OP;

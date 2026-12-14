@@ -14,7 +14,7 @@ Read-only. Nothing to install. Nothing deployed.
 ![Deploys: nothing](https://img.shields.io/badge/deploys-nothing-2ea44f)
 ![PowerShell 5.1 and 7+](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
-![Version 1.7.0](https://img.shields.io/badge/version-1.7.0-6f42c1)
+![Version 1.7.1](https://img.shields.io/badge/version-1.7.1-6f42c1)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -364,6 +364,16 @@ capture is always live (no time-window mode).
 (PDH-CSV 4.0, UTC) that opens in Performance Monitor (*View log data*), `relog` and Excel, and `file-events.csv`. The AI
 analysis pack includes both, and its context document has the on-premises analysis.
 
+**Compare the application on-premises and on Azure.** Capture the same sub-tests twice: once on the application server
+while the application works on today's storage (an on-premises capture), and once while it works on the storage account
+(an Azure capture). Then tick both in **Results and reports** (the first one ticked is the baseline) and press **Compare
+selected**. The comparison lines them up sub-test by sub-test, each scoped to its own Start and Finish on each side: the
+time the sub-test took, the files or documents, the data moved and its rate over that time, and the storage's own
+response time (on-premises per disk or share I/O, on Azure per request, the network included). It checks that the
+sides are like for like (same sub-tests, same number of files, similar data), charts the times, and recommends what to
+do for a hybrid application or a full move to Azure. Use **Both** in one capture only when the application really uses
+both storages in the same window; for one application on one storage, two separate captures compare best.
+
 ## How it proves the numbers
 
 ```mermaid
@@ -529,6 +539,9 @@ Which steps you need depends on who makes the requests:
   baseline, and press **Compare selected**). The report checks that the runs are like for like (same computer, same
   settings, and the same files: it compares the SHA-256 of the bytes each side read), puts the results side by side,
   tests whether the difference is larger than normal variation, and concludes which storage is faster.
+- **The application on-premises against Azure**: capture the same sub-tests on each storage (step 5), tick both
+  captures in step 6 and press **Compare selected**: one comparison, sub-test by sub-test (see
+  [On-premises storage](#on-premises-storage)).
 
 Each step gets a green check mark in the menu when it is done.
 
@@ -581,7 +594,7 @@ powershell.exe -ExecutionPolicy Bypass -File .\Start-StoragePerformanceAnalyzer.
    200 ms, error rate at most 1%, time at target at least 90%), an owner and notes.
 2. Run the tests and captures, then link each run to its case (the quick links suggest runs by tag and sub-test). The
    most recent run with a measurement decides; a decision of the PoC team (passed, failed, waived, not applicable) is
-   shown as such. Runs on the on-premises baseline are comparisons, so they are not offered as evidence for a case.
+   shown as such. Runs and captures of on-premises storage are comparisons, so they are not offered as evidence for a case.
 3. **Export scorecard** makes one HTML file with every linked run inside: the results per case, the evidence with the
    SHA-256 of each run, the account readiness, the record of who ran each piece of evidence, findings, and the sign-off
    table for the customer and Microsoft or the partner.
@@ -815,6 +828,19 @@ with its planned number, and prints what the capture should report. See
 For Azure, anywhere with an Azure sign-in that can read the account's metrics and the workspace: a capture never
 connects to the storage account, so the application server isn't needed. For on-premises storage, on the computer
 whose storage I/O you want to see, normally the application server: Windows counters are per computer.
+
+**Do I have to press Start and Finish for every sub-test?**
+No, they are optional: the capture records everything from **Start capture** to **Stop**. Ticking a sub-test decides
+which results the report gives; Start and Finish mark when it ran. On Azure, the request logs name every operation, so
+each sub-test gets its own requests even without them; the markers add how long it took. On-premises they matter
+more: Windows counters see reads and writes, not uploads or saves, so without markers each sub-test is evaluated over
+the whole window. To compare the application on-premises and on Azure, mark each sub-test (the simulator does), or
+capture one sub-test at a time.
+
+**Should I capture Azure and on-premises storage at the same time?**
+Only if the application really uses both in the same window (a hybrid application, or a copy job between them):
+**Both** records them on one clock. For one application that uses one storage, run one capture per storage with the
+same sub-tests and compare them with **Compare selected**: each side then has the server and the network to itself.
 
 **Does the tool upload, download or connect to the storage account during an app-driven test?**
 No. The application makes every request. The tool reads Azure Monitor and Log Analytics (every 30 seconds while the
